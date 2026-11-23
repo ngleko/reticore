@@ -1,0 +1,6 @@
+dist/
+third_party/
+*.log
+*.pyc
+__pycache__/
+.venv/

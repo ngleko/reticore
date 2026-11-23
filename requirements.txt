@@ -1,0 +1,5 @@
+# Versions validated on hardware (Heltec V3, MeshCore companion 1.18.0), 2026-11-19.
+rns==1.5.7
+lxmf==1.2.1
+nomadnet==1.4.4
+meshcore==2.3.17
