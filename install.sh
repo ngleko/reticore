@@ -1,0 +1,345 @@
+#!/usr/bin/env bash
+# Reticore installer — MeshCore + coresplitter + Reticulum on one LoRa radio.
+#
+# Installs, for the current user only (nothing system-wide except packages you approve):
+#   1. Reticulum, LXMF, NomadNet and the Smart MeshCore Interface (pinned versions,
+#      SHA256-checked), with an EU/ETSI-compliant duty-cycle configuration
+#   2. meshcore-open (official Linux build of the MeshCore GUI, SHA256-checked)
+#   3. coresplitter (MeshCore companion multiplexer), built from a pinned commit, without BLE
+#   4. the `reticore` command and desktop menu entries
+#
+# Usage: ./install.sh [options]
+#   --yes                    answer "yes" to every question (package installs, dialout group)
+#   --force                  reinstall components that are already present
+#   --no-reticulum           skip step 1
+#   --no-meshcore-open       skip step 2
+#   --no-coresplitter        skip step 3
+#   --coresplitter-bin FILE  use an already-built coresplitter binary instead of compiling
+#   --uninstall              remove Reticore (keeps your identities in ~/.reticulum, ~/.nomadnetwork)
+#   -h, --help               show this help
+set -euo pipefail
+
+RETICORE_VERSION="0.1.0"
+
+# ------------------------------------------------------------------ pinned versions
+MO_VERSION="99.0.3"
+MO_URL="https://github.com/zjs81/meshcore-open/releases/download/BETA-${MO_VERSION}/meshcore-open-${MO_VERSION}-linux.zip"
+MO_SHA256="f2f3feada6d87083f88a127963d3d97051d198ca58a187b208d47a76c8ea4b3b"
+CS_REPO="https://github.com/ogarcia/coresplitter.git"
+CS_COMMIT="1a92a9c0e691f7a6065628da742c45341b5d8adc"
+SMCI_COMMIT="5038e023fa505beb2285e6a89d5b21ad57e0ccf7"
+SMCI_URL="https://raw.githubusercontent.com/afit21/Reticulum-Smart-MeshCore-Interface/${SMCI_COMMIT}/Interface/SmartMeshCoreInterface.py"
+SMCI_SHA256="e5f150f1d9c4bab4fe1c89b96f78392eb5490b80f4b886e33d4f09efde4125ec"
+RUST_MIN="1.85"
+PY_MIN="3.13"
+
+# ------------------------------------------------------------------ locations
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}/reticore"
+CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/reticore"
+DESKTOP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+BIN_DIR="$HOME/.local/bin"
+VENV="$DATA/venv"
+MO_DIR="$DATA/meshcore-open-$MO_VERSION"
+MO_BIN="$MO_DIR/meshcore-open-$MO_VERSION/meshcore_open"
+CS_SRC="$DATA/coresplitter-src"
+CS_BIN="$DATA/bin/coresplitter"
+RNS_DIR="$HOME/.reticulum"
+SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# ------------------------------------------------------------------ options
+YES=0; FORCE=0; DO_RNS=1; DO_MO=1; DO_CS=1; CS_PREBUILT=""; UNINSTALL=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --yes|-y) YES=1; shift ;;
+    --force) FORCE=1; shift ;;
+    --no-reticulum) DO_RNS=0; shift ;;
+    --no-meshcore-open) DO_MO=0; shift ;;
+    --no-coresplitter) DO_CS=0; shift ;;
+    --coresplitter-bin) CS_PREBUILT="${2:?--coresplitter-bin needs a file}"; shift 2 ;;
+    --uninstall) UNINSTALL=1; shift ;;
+    -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "Unknown option: $1 (see --help)" >&2; exit 2 ;;
+  esac
+done
+
+# ------------------------------------------------------------------ helpers
+if [ -t 1 ]; then B=$'\e[1m'; G=$'\e[32m'; Y=$'\e[33m'; R=$'\e[31m'; N=$'\e[0m'; else B=; G=; Y=; R=; N=; fi
+step() { printf '\n%s==> %s%s\n' "$B" "$*" "$N"; }
+info() { printf '    %s\n' "$*"; }
+ok()   { printf '    %s✔ %s%s\n' "$G" "$*" "$N"; }
+warn() { printf '    %s⚠ %s%s\n' "$Y" "$*" "$N" >&2; }
+die()  { printf '\n%s✘ %s%s\n' "$R" "$*" "$N" >&2; exit 1; }
+ask() {  # ask "question" -> 0 if yes
+  [ "$YES" = 1 ] && return 0
+  [ -t 0 ] || return 1
+  local r; read -r -p "    $1 [y/N] " r; [[ "$r" =~ ^[yYoO] ]]
+}
+version_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1)" = "$2" ]; }  # $1 >= $2
+sha_ok() { [ "$(sha256sum "$1" | cut -d' ' -f1)" = "$2" ]; }
+backup() {  # timestamped copy of $1 if it exists
+  [ -f "$1" ] || return 0
+  local b; b="$1.before-reticore-$(date +%Y%m%d-%H%M%S)"; cp -p "$1" "$b"; info "previous version saved as $b"
+}
+
+TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+umask 077
+
+[ "$(uname -s)" = Linux ] || die "Reticore supports Linux only."
+[ "$(id -u)" != 0 ] || die "Do not run this as root: Reticore installs into YOUR home directory and asks for sudo itself when needed."
+ARCH="$(uname -m)"
+
+# ------------------------------------------------------------------ uninstall
+if [ "$UNINSTALL" = 1 ]; then
+  step "Uninstalling Reticore"
+  [ -x "$BIN_DIR/reticore" ] && "$BIN_DIR/reticore" stop >/dev/null 2>&1 || true
+  rm -rf "$DATA" "$CONF_DIR" "$BIN_DIR/reticore" \
+         "$DESKTOP_DIR"/reticore-*.desktop "$DESKTOP_DIR/meshcore-open.desktop"
+  ok "removed $DATA, $CONF_DIR, the reticore command and menu entries"
+  info "kept: ~/.reticulum (config + identities), ~/.nomadnetwork (identity + messages),"
+  info "      ~/.local/share/coresplitter (message cache). Delete them yourself if you really want to."
+  exit 0
+fi
+
+# ------------------------------------------------------------------ 0. prerequisites
+step "0. Prerequisites"
+declare -A PKG=( [curl]=curl [unzip]=unzip [git]=git [python3]=python3 [sha256sum]=coreutils [ss]=iproute2 [fuser]=psmisc )
+MISSING=()
+for c in curl unzip python3 sha256sum ss fuser; do command -v "$c" >/dev/null || MISSING+=("${PKG[$c]}"); done
+if [ "$DO_CS" = 1 ] && [ -z "$CS_PREBUILT" ]; then command -v git >/dev/null || MISSING+=(git); fi
+if [ "$DO_RNS" = 1 ] && command -v python3 >/dev/null && ! python3 -c 'import ensurepip, venv' 2>/dev/null; then MISSING+=(python3-venv); fi
+if [ "${#MISSING[@]}" -gt 0 ]; then
+  warn "missing packages: ${MISSING[*]}"
+  if command -v apt-get >/dev/null && ask "Install them with 'sudo apt-get install ${MISSING[*]}'?"; then
+    sudo apt-get update -qq && sudo apt-get install -y "${MISSING[@]}"
+  else
+    die "Install them, then run this script again (Debian/Ubuntu/Kali: sudo apt install ${MISSING[*]})."
+  fi
+fi
+ok "base tools present"
+for f in config/reticulum.conf requirements.txt reticore; do
+  [ -f "$SRC/$f" ] || die "Incomplete Reticore folder: $f is missing next to install.sh."
+done
+
+SERIAL_GROUP=dialout; getent group dialout >/dev/null || SERIAL_GROUP=uucp
+if id -nG "$USER" | tr ' ' '\n' | grep -qx "$SERIAL_GROUP"; then
+  ok "you are in the '$SERIAL_GROUP' group (USB serial access)"
+else
+  warn "you are not in the '$SERIAL_GROUP' group: opening the radio will fail with 'Permission denied'."
+  if ask "Add yourself to '$SERIAL_GROUP' (sudo usermod -aG $SERIAL_GROUP $USER)?"; then
+    sudo usermod -aG "$SERIAL_GROUP" "$USER"
+    warn "Done. LOG OUT AND BACK IN (or reboot) before using the radio."
+  fi
+fi
+if systemctl is-active --quiet ModemManager 2>/dev/null; then
+  warn "ModemManager is running: it may grab the radio for a few seconds after you plug it in."
+  info "If the radio disappears: sudo systemctl stop ModemManager (or disable it if you do not use it)."
+fi
+
+# ------------------------------------------------------------------ 1. Reticulum
+if [ "$DO_RNS" = 1 ]; then
+  step "1. Reticulum + NomadNet + Smart MeshCore Interface"
+  PY=""
+  for c in python3.14 python3.13 python3; do
+    command -v "$c" >/dev/null || continue
+    v="$("$c" -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+    if version_ge "$v" "$PY_MIN"; then PY="$(command -v "$c")"; break; fi
+  done
+  [ -n "$PY" ] || die "Python >= $PY_MIN not found. On older distributions, install uv (https://docs.astral.sh/uv/) and run 'uv python install 3.13'."
+  info "Python: $PY ($("$PY" --version 2>&1))"
+
+  if [ "$FORCE" = 1 ] || ! "$VENV/bin/python" -c 'import sys' 2>/dev/null; then
+    rm -rf "$VENV"; mkdir -p "$DATA"
+    "$PY" -m venv "$VENV" || die "Could not create the virtual environment (Debian/Ubuntu: sudo apt install python3-venv)."
+  fi
+  info "installing pinned versions: $(grep -v '^#' "$SRC/requirements.txt" | tr '\n' ' ')"
+  "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check --require-virtualenv -r "$SRC/requirements.txt"
+  "$VENV/bin/python" - "$SRC/requirements.txt" <<'EOF' || die "Installed versions differ from requirements.txt."
+import sys
+from importlib.metadata import version
+bad = []
+for line in open(sys.argv[1]):
+    line = line.split("#")[0].strip()
+    if "==" in line:
+        name, want = line.split("==")
+        if version(name) != want: bad.append(f"{name} {version(name)} (expected {want})")
+if bad: print("    " + ", ".join(bad)); sys.exit(1)
+EOF
+  ok "rns, lxmf, nomadnet, meshcore installed in $VENV"
+
+  # Smart MeshCore Interface: local copy (offline bundle) or pinned upstream commit.
+  SMCI="$SRC/third_party/SmartMeshCoreInterface.py"
+  if [ ! -f "$SMCI" ]; then
+    info "downloading the Smart MeshCore Interface (upstream commit ${SMCI_COMMIT:0:7})…"
+    curl -fsSL --proto '=https' -o "$TMP/SmartMeshCoreInterface.py" "$SMCI_URL"
+    SMCI="$TMP/SmartMeshCoreInterface.py"
+  fi
+  sha_ok "$SMCI" "$SMCI_SHA256" || die "Smart MeshCore Interface: SHA256 mismatch (corrupted or modified file). Not installing."
+  ok "Smart MeshCore Interface verified (SHA256)"
+
+  mkdir -p "$RNS_DIR/interfaces"
+  if [ -f "$RNS_DIR/interfaces/SmartMeshCoreInterface.py" ] && ! cmp -s "$SMCI" "$RNS_DIR/interfaces/SmartMeshCoreInterface.py"; then
+    backup "$RNS_DIR/interfaces/SmartMeshCoreInterface.py"
+  fi
+  install -m 600 "$SMCI" "$RNS_DIR/interfaces/SmartMeshCoreInterface.py"
+
+  if [ ! -f "$RNS_DIR/config" ]; then
+    install -m 600 "$SRC/config/reticulum.conf" "$RNS_DIR/config"
+    ok "Reticulum configuration installed: $RNS_DIR/config"
+  else
+    # Existing configuration: keep everything, (re)write only our interface block.
+    cp -p "$RNS_DIR/config" "$TMP/config.old"
+    "$VENV/bin/python" - "$RNS_DIR/config" "$SRC/config/reticulum.conf" <<'EOF' || die "Could not merge into the existing ~/.reticulum/config."
+import sys
+from RNS.vendor.configobj import ConfigObj
+cur = ConfigObj(sys.argv[1], encoding="utf-8")
+ref = ConfigObj(sys.argv[2], encoding="utf-8")
+name = "Smart MeshCore Interface"
+cur.setdefault("interfaces", {})
+if name not in cur["interfaces"]:
+    cur["interfaces"][name] = {}
+sec = cur["interfaces"][name]
+for k, v in ref["interfaces"][name].items():
+    if k == "port" and k in sec:   # keep the user's serial port if already set
+        continue
+    sec[k] = v
+cur.write()
+EOF
+    if cmp -s "$TMP/config.old" "$RNS_DIR/config"; then
+      ok "existing $RNS_DIR/config already up to date"
+    else
+      cp -p "$TMP/config.old" "$RNS_DIR/config.before-reticore-$(date +%Y%m%d-%H%M%S)"
+      ok "existing $RNS_DIR/config kept; [[Smart MeshCore Interface]] block updated (backup saved next to it)"
+    fi
+  fi
+  chmod 600 "$RNS_DIR/config"
+  chmod 700 "$RNS_DIR" "$RNS_DIR/interfaces"
+  [ -d "$RNS_DIR/storage" ] && chmod -R go-rwx "$RNS_DIR/storage"
+  [ -d "$HOME/.nomadnetwork" ] && chmod -R go-rwx "$HOME/.nomadnetwork"
+  ok "identities protected (700/600); duty cycle capped at 6 % per hour (docs/duty-cycle.md)"
+fi
+
+# ------------------------------------------------------------------ 2. meshcore-open
+if [ "$DO_MO" = 1 ]; then
+  step "2. meshcore-open $MO_VERSION (MeshCore GUI)"
+  if [ "$ARCH" != x86_64 ]; then
+    warn "meshcore-open is only published for x86-64 Linux (this machine: $ARCH): skipped."
+    DO_MO=0
+  elif [ -x "$MO_BIN" ] && [ "$FORCE" = 0 ]; then
+    ok "already installed: $MO_BIN"
+  else
+    info "downloading (~120 MB)…"
+    if [ -t 2 ]; then PROGRESS=(--progress-bar); else PROGRESS=(-sS); fi
+    curl -fL --proto '=https' "${PROGRESS[@]}" -o "$TMP/mo.zip" "$MO_URL"
+    sha_ok "$TMP/mo.zip" "$MO_SHA256" || die "meshcore-open: SHA256 mismatch (corrupted download or modified file)."
+    ok "SHA256 verified"
+    rm -rf "$MO_DIR"; mkdir -p "$MO_DIR"
+    unzip -q "$TMP/mo.zip" -d "$MO_DIR"
+    [ -f "$MO_BIN" ] || die "Unexpected archive layout: $MO_BIN not found."
+    chmod 755 "$MO_BIN"
+    ok "installed in $MO_DIR"
+  fi
+  if [ "$DO_MO" = 1 ]; then
+    LIBS="$(ldd "$MO_BIN" 2>/dev/null | grep 'not found' || true)"
+    if [ -z "$LIBS" ]; then ok "no missing shared library"; else warn "missing shared libraries:"$'\n'"$LIBS"; fi
+  fi
+fi
+
+# ------------------------------------------------------------------ 3. coresplitter
+if [ "$DO_CS" = 1 ]; then
+  step "3. coresplitter (commit ${CS_COMMIT:0:7}, no BLE)"
+  mkdir -p "$DATA/bin"
+  if [ -n "$CS_PREBUILT" ]; then
+    [ -f "$CS_PREBUILT" ] || die "File not found: $CS_PREBUILT"
+    install -m 755 "$CS_PREBUILT" "$CS_BIN"
+    "$CS_BIN" --help >/dev/null 2>&1 || die "This binary does not run here (older glibc?). Run again without --coresplitter-bin to build it."
+    ok "binary copied and tested: $CS_BIN"
+  elif [ -x "$CS_BIN" ] && [ "$FORCE" = 0 ]; then
+    ok "already installed: $CS_BIN"
+  else
+    CARGO=""
+    for c in cargo "$HOME/.cargo/bin/cargo"; do
+      command -v "$c" >/dev/null || continue
+      v="$("$c" --version | awk '{print $2}')"
+      if version_ge "$v" "$RUST_MIN"; then CARGO="$(command -v "$c")"; break; fi
+      warn "Rust $v found ($c): too old (need >= $RUST_MIN)."
+    done
+    if [ -z "$CARGO" ] && ! command -v cargo >/dev/null && command -v apt-get >/dev/null \
+       && ask "Install Rust with 'sudo apt-get install cargo'?"; then
+      sudo apt-get install -y cargo
+      v="$(cargo --version | awk '{print $2}')"; version_ge "$v" "$RUST_MIN" && CARGO="$(command -v cargo)"
+    fi
+    if [ -z "$CARGO" ] && ask "Install a recent Rust with rustup (official installer, in ~/.cargo, no sudo)?"; then
+      curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o "$TMP/rustup.sh"
+      sh "$TMP/rustup.sh" -y --profile minimal --no-modify-path
+      CARGO="$HOME/.cargo/bin/cargo"
+    fi
+    [ -n "$CARGO" ] || die "Rust >= $RUST_MIN is needed to build coresplitter (or pass --coresplitter-bin with a teammate's binary)."
+    info "Rust: $("$CARGO" --version)"
+    if [ -d "$CS_SRC/.git" ]; then git -C "$CS_SRC" fetch --quiet origin
+    else rm -rf "$CS_SRC"; git clone --quiet "$CS_REPO" "$CS_SRC"; fi
+    git -C "$CS_SRC" -c advice.detachedHead=false checkout --quiet "$CS_COMMIT"
+    info "building (1-2 min, ~500 MB of temporary files)…"
+    ( cd "$CS_SRC" && "$CARGO" build --release --locked --quiet )
+    install -m 755 "$CS_SRC/target/release/coresplitter" "$CS_BIN"
+    ( cd "$CS_SRC" && "$CARGO" clean --quiet ) || true
+    ok "built: $CS_BIN"
+  fi
+fi
+
+# ------------------------------------------------------------------ 4. reticore command
+step "4. The 'reticore' command"
+mkdir -p "$BIN_DIR" "$CONF_DIR" "$DATA"
+install -m 755 "$SRC/reticore" "$DATA/reticore"
+ln -sfn "$DATA/reticore" "$BIN_DIR/reticore"
+cat > "$CONF_DIR/install.conf" <<EOF
+# Written by Reticore $RETICORE_VERSION install.sh on $(date '+%F %T'). Read by 'reticore'.
+RETICORE_VENV="$VENV"
+RETICORE_MESHCORE_OPEN="$MO_BIN"
+RETICORE_CORESPLITTER="$CS_BIN"
+EOF
+chmod 600 "$CONF_DIR/install.conf"
+
+mkdir -p "$DESKTOP_DIR"
+entry() {  # entry file "Name" "args" "comment" terminal
+  cat > "$DESKTOP_DIR/$1.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=$2
+Comment=$4
+Exec=$DATA/reticore $3
+Icon=network-transmit-receive
+Terminal=$5
+Categories=Network;
+EOF
+}
+if [ "$DO_MO" = 1 ] && [ -x "$MO_BIN" ]; then
+  cat > "$DESKTOP_DIR/meshcore-open.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=MeshCore Open
+Comment=MeshCore GUI alone (USB, BLE or TCP)
+Exec=$MO_BIN
+Path=$(dirname "$MO_BIN")
+Icon=$(dirname "$MO_BIN")/data/flutter_assets/assets/images/mesh-icon.png
+Terminal=false
+Categories=Network;
+EOF
+fi
+[ -x "$MO_BIN" ] && [ -x "$CS_BIN" ] && entry reticore-mesh "Reticore · MeshCore" mesh "coresplitter + meshcore-open" true
+[ "$DO_RNS" = 1 ] && entry reticore-reticulum "Reticore · Reticulum (NomadNet)" reticulum "rnsd on the USB radio + NomadNet" true
+[ "$DO_RNS" = 1 ] && [ -x "$MO_BIN" ] && [ -x "$CS_BIN" ] && entry reticore-all "Reticore · MeshCore + Reticulum" all "both stacks on one radio" true
+command -v update-desktop-database >/dev/null && update-desktop-database -q "$DESKTOP_DIR" 2>/dev/null || true
+ok "'reticore' command and 'Reticore · …' menu entries installed"
+case ":$PATH:" in *":$BIN_DIR:"*) ;; *) warn "$BIN_DIR is not in your PATH: add  export PATH=\"\$HOME/.local/bin:\$PATH\"  to ~/.bashrc or ~/.zshrc." ;; esac
+
+step "Done — Reticore $RETICORE_VERSION"
+cat <<EOF
+    Plug in the companion (MeshCore companion USB firmware, EU/UK Narrow preset), then:
+
+      reticore mesh        MeshCore GUI through coresplitter
+      reticore reticulum   NomadNet (Reticulum) on the USB radio
+      reticore all         both at the same time, on one radio
+      reticore status      what is running, which radio
+      reticore stop        stop everything
+      reticore --help      all options
+EOF
