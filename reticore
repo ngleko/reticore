@@ -21,7 +21,7 @@
 # reticore started, rnsd included, so that no transmission stays queued. Logs: ~/.local/state/reticore/
 set -uo pipefail
 umask 077
-RETICORE_VERSION="0.1.0"
+RETICORE_VERSION="0.1.1"
 
 # ------------------------------------------------------------------ configuration
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}/reticore/install.conf"
@@ -159,9 +159,52 @@ pick_radio() {
   info "radio: $PORT"
 }
 
-foreign_rnsd() {  # rnsd processes not started by reticore
-  pgrep -u "$(id -u)" -f '(bin/rnsd|RNS\.Utilities\.rnsd)' 2>/dev/null \
-    | grep -vx "$(cat "$STATE/rnsd.pid" 2>/dev/null || echo x)" || true
+foreign_rnsd() {  # rnsd processes not started by reticore that use OUR config (~/.reticulum)
+  local mine pid cmd
+  mine="$(cat "$STATE/rnsd.pid" 2>/dev/null || echo x)"
+  for pid in $(pgrep -u "$(id -u)" -f '(bin/rnsd|RNS\.Utilities\.rnsd)' 2>/dev/null); do
+    [ "$pid" = "$mine" ] && continue
+    cmd="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)" || continue
+    case "$cmd" in *python*|*/rnsd\ *|*/rnsd) ;; *) continue ;; esac   # skip shells whose text mentions rnsd
+    # an rnsd with another --config (e.g. a second radio for tests) does not compete with ours
+    if [[ "$cmd" =~ (--config|-c)[[:space:]]+([^[:space:]]+) ]] \
+       && [ "$(realpath -m "${BASH_REMATCH[2]}")" != "$(realpath -m "$HOME/.reticulum")" ]; then continue; fi
+    echo "$pid"
+  done
+}
+
+# MeshCore companions have no battery-backed clock: after a power cycle they restart from the last
+# saved time, so their adverts carry an OLD timestamp and are dropped by the other nodes and maps
+# (replay protection). meshcore-open fixes the clock when it connects; rnsd and coresplitter do not.
+sync_clock() {
+  [ "${RETICORE_NO_CLOCK_SYNC:-0}" = 1 ] && return
+  local out
+  out="$(timeout 25 "$PY" - "$PORT" 2>/dev/null <<'EOF'
+import asyncio, sys, time
+from meshcore import MeshCore
+async def main(port):
+    mc = await MeshCore.create_serial(port, 115200)
+    if mc is None:
+        print("unreachable"); return
+    try:
+        r = await mc.commands.get_time()
+        dev = int(r.payload.get("time", 0)) if isinstance(r.payload, dict) else 0
+        drift = int(time.time()) - dev
+        if abs(drift) > 30:
+            await mc.commands.set_time(int(time.time()))
+            print(f"fixed {drift}")
+        else:
+            print("ok")
+    finally:
+        await mc.disconnect()
+asyncio.run(main(sys.argv[1]))
+EOF
+)"
+  case "$out" in
+    ok) info "radio clock: on time" ;;
+    fixed*) d="${out#fixed }"; ok "radio clock was $(( d / 3600 )) h $(( (d % 3600) / 60 )) min late: set to this computer's time" ;;
+    *) warn "could not read the radio clock (adverts may be ignored if it is late); continuing" ;;
+  esac
 }
 
 # Rewrites the [[Smart MeshCore Interface]] block of ~/.reticulum/config (comments kept).
@@ -198,6 +241,7 @@ start_splitter() {
   alive coresplitter && die "coresplitter is already running (started by another reticore). Run: reticore stop."
   listening "$PORT_APP" && die "Port $PORT_APP is already taken (another coresplitter?). Check with: ss -ltnp, or run: reticore stop."
   pick_radio
+  sync_clock
   mkdir -p "$CS_DATA"; chmod 700 "$CS_DATA"
   start_bg coresplitter env \
     CORESPLITTER_SERIAL_PORT="$PORT" CORESPLITTER_BAUD_RATE=115200 \
@@ -280,6 +324,7 @@ case "$MODE" in
     need_reticulum
     alive coresplitter && die "coresplitter holds the radio: use 'reticore all', or run 'reticore stop' first."
     pick_radio
+    sync_clock
     set_reticulum serial "$PORT" "$DUTY_SOLO"
     mark="$(rnsd_log_mark)"
     start_rnsd
