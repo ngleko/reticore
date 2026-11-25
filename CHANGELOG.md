@@ -2,6 +2,21 @@
 
 All notable changes to Reticore are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [0.1.1] - 2026-11-25
+
+### Fixed
+- The radio clock is set from the computer before coresplitter or rnsd opens the radio. MeshCore
+  companions have no battery-backed clock: after a power cycle they restart from the last saved
+  time, so their adverts carry an old timestamp and other nodes and maps drop them (replay
+  protection). meshcore-open fixed the clock, rnsd and coresplitter did not. Disable with
+  `RETICORE_NO_CLOCK_SYNC=1`.
+- An rnsd started with another `--config` (e.g. a second radio for tests) no longer blocks
+  `reticore`, and shells whose command line mentions rnsd are no longer reported as rnsd.
+
+### Validated
+- `reticore all` end to end with two radios: a MeshCore direct message (acknowledged in 4 s) and an
+  LXMF message (delivered in 19 s, reply in 10 s) at the same time on one radio.
+
 ## [0.1.0] - 2026-11-20
 
 ### Added

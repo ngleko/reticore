@@ -39,14 +39,14 @@ together reliably:
 
 ## Status
 
-Reticore 0.1.0 was tested on Kali Linux (x86-64) with Heltec V3 radios running the MeshCore
+Reticore 0.1.1 was tested on Kali Linux (x86-64) with Heltec V3 radios running the MeshCore
 companion USB firmware 1.18.0, EU/UK Narrow preset (869.618 MHz, SF8, BW 62.5 kHz, CR 4/8).
 
 | Feature | Status |
 | --- | --- |
 | `reticore mesh`: meshcore-open through coresplitter | Validated (messages sent and acknowledged) |
 | `reticore reticulum`: NomadNet with the radio on USB | Validated (LXMF delivered in 10-13 s at zero hop) |
-| `reticore all`: both stacks on one radio | Reticulum online through coresplitter while a MeshCore client uses the radio; end-to-end message test pending |
+| `reticore all`: both stacks on one radio | Validated end to end between two radios: at the same time, a MeshCore direct message was acknowledged in 4 s and an LXMF message was delivered in 19 s (reply in 10 s) |
 | ETSI duty-cycle proof (75-min load test against the firmware airtime counter) | Pending |
 | Raspberry Pi (`--headless`, arm64) | Expected to work, not yet tested (meshcore-open is x86-64 only) |
 
@@ -63,7 +63,7 @@ companion USB firmware 1.18.0, EU/UK Narrow preset (869.618 MHz, SF8, BW 62.5 kH
 ## Install
 
 ```bash
-git clone https://github.com/<you>/reticore.git      # or unzip reticore-0.1.0.zip
+git clone https://github.com/<you>/reticore.git      # or unzip reticore-0.1.1.zip
 cd reticore
 ./install.sh
 ```
@@ -226,12 +226,12 @@ yourself only if you are sure.
 
 ## Roadmap: the complete architecture
 
-Reticore 0.1.0 covers the **user terminal**. The goal is a complete, working off-grid network;
+Reticore 0.1.1 covers the **user terminal**. The goal is a complete, working off-grid network;
 each part is added to Reticore once it is validated on hardware.
 
 | Component | What it does | Status |
 | --- | --- | --- |
-| User terminal (`reticore mesh / reticulum / all`) | MeshCore GUI + NomadNet on one radio | Available (0.1.0) |
+| User terminal (`reticore mesh / reticulum / all`) | MeshCore GUI + NomadNet on one radio | Available (0.1.1) |
 | Core node profile (Raspberry Pi) | rnsd as a transport node, `lxmd` store-and-forward, coresplitter, headless | Planned |
 | Supervision | At least two MeshCore observers (raw RX log, never on a production repeater) → private MQTT broker (Mosquitto, TLS 1.3, one account per observer) → [Beacon](https://github.com/MeshCore-Beacon/beacon-server) (map, routes, metadata an outside observer can see), reachable only through WireGuard | Planned |
 | Portable kits | Pi Zero 2 W + companion + battery, local Wi-Fi so a phone can use the MeshCore app and Sideband | Planned |
