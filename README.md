@@ -41,7 +41,7 @@ together reliably:
 
 ## Status
 
-Reticore 0.2.0 was tested on Kali Linux (x86-64) with Heltec V3 radios running the MeshCore
+Reticore 0.3.0 was tested on Kali Linux (x86-64) with Heltec V3 radios running the MeshCore
 companion USB firmware 1.18.0, EU/UK Narrow preset (869.618 MHz, SF8, BW 62.5 kHz, CR 4/8).
 
 | Feature | Status |
@@ -52,7 +52,7 @@ companion USB firmware 1.18.0, EU/UK Narrow preset (869.618 MHz, SF8, BW 62.5 kH
 | ETSI duty-cycle proof (85-min load test against the firmware airtime counter) | Validated: 6.33 % of the hour on air, under the 10 % limit |
 | Two radios on one computer (`--name`, `--port-meshcore`, `--port-reticulum`) | Validated: two instances side by side, LXMF delivered in 17 s between them (reply in 8.5 s) |
 | `--observe`: passive Beacon observer on the same radio | Validated with Beacon 2.2.0; restarted automatically 10 s after a crash |
-| Raspberry Pi (`--headless`, arm64) | Expected to work, not yet tested (meshcore-open is x86-64 only) |
+| Raspberry Pi service mode (`reticore service install`, arm64, Debian 13) | Validated on a Pi 4: relay and store-and-forward over radio, full restart in 15 s after a reboot |
 
 ## Requirements
 
@@ -107,6 +107,8 @@ your region's preset, then disconnect the app.
 ```text
 reticore <mode> [--port DEV] [--headless] [--name NAME] [--port-meshcore N] [--port-reticulum N]
                 [--observe] [--port-observer N] [--rns-config DIR]
+reticore service install --port DEV [--observe] | service uninstall      # always-on node
+reticore start | restart | logs [COMPONENT]                               # service mode
 ```
 
 | Mode | Starts | When to use it |
@@ -184,6 +186,30 @@ reticore all --headless --observe     # e.g. on the always-on Raspberry Pi
 An observer only records what its radio **receives**: its own transmissions are not in Beacon.
 Keep the broker private (loopback, SSH tunnel or WireGuard).
 
+### Always-on node: service mode (Raspberry Pi)
+
+On a node that must keep running without a terminal (the core Raspberry Pi), coresplitter, rnsd,
+lxmd and the observer run as **systemd services** under a dedicated system user:
+
+```bash
+./install.sh                                       # as your normal user: builds coresplitter
+reticore service install --port /dev/serial/by-path/…   # asks for sudo
+reticore status          # services, ports, radio (no sudo needed)
+reticore logs rnsd       # follow one component (journalctl)
+reticore restart         # stop / start / restart, in order (sudo)
+```
+
+If an `rnsd.service` already exists, it is **adopted**: its user, virtual environment and config
+directory are kept, its unit file is not modified (Reticore adds drop-ins in `rnsd.service.d/` and
+`lxmd.service.d/` for ordering and restart policy). Reticore adds `reticore-coresplitter.service`
+(and `reticore-observer.service` with `--observe`), sets the radio clock before coresplitter opens
+the radio, and points the `[[Smart MeshCore Interface]]` block at coresplitter with the EU duty-cycle
+cap (a dated backup of the config is kept). It also removes empty lxmd ratchet files, which stop lxmd
+at every start, and caps propagated messages at 16 KB for LoRa. `rnsd` waits 60 s before a restart,
+because its duty-cycle counter starts from zero at each start. `--dry-run DIR` writes every file under
+`DIR` instead of the system, to review them first. `reticore service uninstall` removes what Reticore
+added and leaves the rnsd/lxmd units and configs in place.
+
 ### Using a radio plugged into another machine (e.g. a Raspberry Pi)
 
 Never expose coresplitter on the network (see [docs/security.md](docs/security.md)). Run it on the Pi
@@ -257,6 +283,7 @@ Details: [docs/security.md](docs/security.md).
 | `~/.local/share/reticore/` | venv, meshcore-open, coresplitter binary and sources |
 | `~/.config/reticore/install.conf` | Paths written by the installer |
 | `~/.config/reticore/observer.conf` | Beacon observer settings (`--observe`) |
+| `/etc/reticore/service.conf`, `/usr/local/lib/reticore/`, `/etc/systemd/system/reticore-*.service`, `rnsd.service.d/reticore.conf` | Service mode (no secret in them) |
 | `~/.local/state/reticore/` | Logs and PID files (default instance); `…/NAME/` for a named instance |
 | `~/.reticulum-NAME/`, `~/.nomadnetwork-NAME/`, `~/.local/share/coresplitter-NAME/` | A named instance's own Reticulum, NomadNet and coresplitter data (private) |
 | `~/.reticulum/` | Reticulum configuration, Smart interface, **identity** (keep private) |
@@ -289,13 +316,13 @@ yourself only if you are sure.
 
 ## Roadmap: the complete architecture
 
-Reticore 0.2.0 covers the **user terminal** and the supervision observer. The goal is a complete, working off-grid network;
+Reticore 0.3.0 covers the **user terminal**, the supervision observer and the **core node** (service mode). The goal is a complete, working off-grid network;
 each part is added to Reticore once it is validated on hardware.
 
 | Component | What it does | Status |
 | --- | --- | --- |
 | User terminal (`reticore mesh / reticulum / all`) | MeshCore GUI + NomadNet on one radio; several radios per computer | Available (0.2.0) |
-| Core node profile (Raspberry Pi) | rnsd as a transport node, `lxmd` store-and-forward, coresplitter, headless | Planned |
+| Core node profile (Raspberry Pi) | rnsd as a transport node, `lxmd` store-and-forward, coresplitter, as systemd services | Available (0.3.0, `reticore service install`) |
 | Supervision | Observer: `--observe` (available, 0.2.0). Server side: at least two MeshCore observers (raw RX log, never on a production repeater) → private MQTT broker (TLS, token authentication per observer) → [Beacon](https://github.com/MeshCore-Beacon/beacon-server) (map, routes, metadata an outside observer can see), reachable only through WireGuard | Planned |
 | Portable kits | Pi Zero 2 W + companion + battery, local Wi-Fi so a phone can use the MeshCore app and Sideband | Planned |
 | Internet gateway | rnsd Backbone interface inside WireGuard (+ Rosenpass), default-deny firewall, on/off switch | Planned (optional) |

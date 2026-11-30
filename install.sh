@@ -21,7 +21,7 @@
 #   -h, --help               show this help
 set -euo pipefail
 
-RETICORE_VERSION="0.2.0"
+RETICORE_VERSION="0.3.0"
 
 # ------------------------------------------------------------------ pinned versions
 MO_VERSION="99.0.3"
@@ -295,6 +295,7 @@ fi
 step "4. The 'reticore' command"
 mkdir -p "$BIN_DIR" "$CONF_DIR" "$DATA"
 install -m 755 "$SRC/reticore" "$DATA/reticore"
+[ -f "$SRC/requirements-observer.txt" ] && install -m 644 "$SRC/requirements-observer.txt" "$DATA/requirements-observer.txt"   # used by service install --observe
 ln -sfn "$DATA/reticore" "$BIN_DIR/reticore"
 cat > "$CONF_DIR/install.conf" <<EOF
 # Written by Reticore $RETICORE_VERSION install.sh on $(date '+%F %T'). Read by 'reticore'.
