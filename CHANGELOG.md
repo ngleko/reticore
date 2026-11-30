@@ -2,6 +2,50 @@
 
 All notable changes to Reticore are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+## [0.2.0] - 2026-11-30
+
+### Added
+- Several radios on one computer: `--name NAME` starts a separate instance with its own ports, logs
+  (`~/.local/state/reticore/NAME/`), coresplitter cache, NomadNet profile and Reticulum directory
+  (`~/.reticulum-NAME`, created on first use from `~/.reticulum/config` with its own `instance_name`
+  and identity). `--rns-config DIR` uses an existing directory, remembered by the instance.
+- `--port-meshcore N` and `--port-reticulum N` choose the coresplitter ports (default 5000 and 5001).
+  Ports already in use, or equal, are refused with a clear message.
+- `--observe` (and `--port-observer N`): a passive Beacon observer (meshcore-packet-capture) on a
+  third coresplitter port, so one radio serves the MeshCore app, Reticulum and the supervision. It
+  never transmits, signs its broker token on the radio, and is restarted 10 s after it exits.
+  Installed with `./install.sh --with-observer` in its own virtual environment (pinned versions in
+  `requirements-observer.txt`); settings in `~/.config/reticore/observer.conf`.
+- `reticore status` shows every instance and the `/dev/serial/by-path` name of each radio;
+  `reticore stop` stops every instance, `reticore stop --name NAME` only one.
+
+### Changed
+- coresplitter pinned to `c05c80a` (was `1a92a9c`): six upstream fixes of 23–24/11, including
+  client requests that no longer wait behind the radio sync queue. Validated on two radios on
+  25/11: MeshCore direct message acknowledged in 2.6 s and LXMF delivered in 20.5 s at the same time.
+
+### Fixed
+- Each component now writes its own PID just before it becomes the program. Reticore used to record
+  the PID of the `setsid` wrapper; when `setsid` forked, that PID died at once, Reticore reported
+  "coresplitter exited" and left the real coresplitter running as an orphan holding the radio.
+- `reticore stop` run from another terminal now closes NomadNet too (it only stopped
+  meshcore-open, rnsd and coresplitter, leaving NomadNet open without Reticulum). NomadNet gets a PID
+  file, is stopped first, and the terminal it ran in is restored afterwards. `reticore status`
+  lists it.
+- A coresplitter left over from an interrupted run (its PID file gone) kept the radio and ports
+  5000/5001: `reticore all` then failed with "Port 5000 is already taken" and `reticore stop` said
+  nothing was running. It is now recognised by its executable (Reticore's own binary, same user) and by
+  serving Reticore's ports, so a coresplitter started on purpose for another radio is left alone:
+  `reticore stop` stops it, `reticore status` reports it, and the start error says what to do.
+- `install.sh` rebuilt coresplitter only when no binary existed, so a new pin was silently
+  ignored. The installed commit is now recorded next to the binary and a different pin rebuilds it.
+
+### Documentation
+- README, Security: how to use a private tunnel channel (`channel_name` / `channel_secret`) instead of
+  the interface's public default key, which lets any observer decrypt the channel (seen in our Beacon test).
+
 ## [0.1.1] - 2026-11-25
 
 ### Fixed
