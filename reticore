@@ -8,58 +8,73 @@
 #   reticulum   rnsd on the USB radio + NomadNet (Reticulum / LXMF messaging)
 #   all         coresplitter + meshcore-open + rnsd (through coresplitter) + NomadNet: one radio, both stacks
 #   splitter    coresplitter only, in the foreground (for apps you start yourself)
-#   status      what is running, which radio, current Reticulum settings
-#   stop        stop everything reticore started (rnsd included)
+#   status      what is running (every instance), which radio, current Reticulum settings
+#   stop        stop everything reticore started (every instance, or only --name NAME)
 #
 # Options:
-#   --port DEV  radio serial port, e.g. /dev/ttyUSB1 (required when several radios are plugged in)
-#   --headless  do not open meshcore-open / NomadNet; keep the services running until Ctrl+C
-#               (servers, Raspberry Pi, testing)
-#   -h, --help  this help        --version  print the version
+#   --port DEV            radio serial port, e.g. /dev/serial/by-path/… (required when several
+#                         radios are plugged in; by-path names do not change with plug-in order)
+#   --headless            do not open meshcore-open / NomadNet; keep the services running until
+#                         Ctrl+C (servers, Raspberry Pi, testing)
+#   --name NAME           a separate instance, to run a second radio on the same computer: its own
+#                         ports, logs, Reticulum config (~/.reticulum-NAME) and NomadNet profile
+#   --port-meshcore N     coresplitter port for the MeshCore app (default 5000)
+#   --port-reticulum N    coresplitter port for rnsd (default 5001)
+#   --observe             also feed a Beacon supervision server: a passive packet observer on the
+#                         same radio (needs install.sh --with-observer, see observer.conf)
+#   --port-observer N     coresplitter port for the observer (default: --port-reticulum + 1)
+#   --rns-config DIR      Reticulum config directory (default ~/.reticulum, ~/.reticulum-NAME)
+#   -h, --help            this help        --version  print the version
 #
 # Quitting the app (meshcore-open or NomadNet) or pressing Ctrl+C stops everything this
 # reticore started, rnsd included, so that no transmission stays queued. Logs: ~/.local/state/reticore/
 set -uo pipefail
 umask 077
-RETICORE_VERSION="0.1.1"
+RETICORE_VERSION="0.2.0"
 
 # ------------------------------------------------------------------ configuration
-CONF="${XDG_CONFIG_HOME:-$HOME/.config}/reticore/install.conf"
+CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/reticore"
+CONF="$CONF_DIR/install.conf"
+OBS_CONF="$CONF_DIR/observer.conf"
 # shellcheck source=/dev/null
 [ -f "$CONF" ] && . "$CONF"
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}/reticore"
 VENV="${RETICORE_VENV:-$DATA/venv}"
 PY="$VENV/bin/python"
+OBS_VENV="${RETICORE_OBSERVER_VENV:-$DATA/obs-venv}"
 MO_BIN="${RETICORE_MESHCORE_OPEN:-$DATA/meshcore-open-99.0.3/meshcore-open-99.0.3/meshcore_open}"
 CS_BIN="${RETICORE_CORESPLITTER:-$DATA/bin/coresplitter}"
-CS_DATA="${CORESPLITTER_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/coresplitter}"
-RNS_CONFIG="$HOME/.reticulum/config"
-STATE="${XDG_STATE_HOME:-$HOME/.local/state}/reticore"
+STATE_ROOT="${XDG_STATE_HOME:-$HOME/.local/state}/reticore"
 # coresplitter has NO authentication: it must only listen on loopback (docs/security.md).
 SPLITTER_HOST="${RETICORE_SPLITTER_HOST:-127.0.0.1}"
-PORT_APP=5000        # meshcore-open
-PORT_RNS=5001        # rnsd
 # Duty-cycle caps (ETSI EN 300 220, 10 %/hour/device; docs/duty-cycle.md)
 DUTY_SOLO="${RETICORE_DUTY_SOLO:-0.06}"       # Reticulum alone on the radio
 DUTY_SHARED="${RETICORE_DUTY_SHARED:-0.05}"   # radio shared with the MeshCore app
 
-mkdir -p "$STATE"; chmod 700 "$STATE"
-
 if [ -t 1 ]; then B=$'\e[1m'; G=$'\e[32m'; Y=$'\e[33m'; R=$'\e[31m'; N=$'\e[0m'; else B=; G=; Y=; R=; N=; fi
-info() { printf '%s[reticore]%s %s\n' "$B" "$N" "$*"; }
-ok()   { printf '%s[reticore] ✔ %s%s\n' "$G" "$*" "$N"; }
-warn() { printf '%s[reticore] ⚠ %s%s\n' "$Y" "$*" "$N" >&2; }
-die()  { printf '%s[reticore] ✘ %s%s\n' "$R" "$*" "$N" >&2; exit 1; }
-usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; }
+TAG="reticore"
+info() { printf '%s[%s]%s %s\n' "$B" "$TAG" "$N" "$*"; }
+ok()   { printf '%s[%s] ✔ %s%s\n' "$G" "$TAG" "$*" "$N"; }
+warn() { printf '%s[%s] ⚠ %s%s\n' "$Y" "$TAG" "$*" "$N" >&2; }
+die()  { printf '%s[%s] ✘ %s%s\n' "$R" "$TAG" "$*" "$N" >&2; exit 1; }
+usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; }
 
 # ------------------------------------------------------------------ arguments
 MODE="${1:-}"; [ $# -gt 0 ] && shift
-PORT=""; HEADLESS=0
+PORT=""; HEADLESS=0; NAME=""; OBSERVE=0; RNS_DIR_OPT=""
+PORT_APP=""; PORT_RNS=""; PORT_OBS=""
+num() { [[ "$2" =~ ^[0-9]+$ ]] && [ "$2" -ge 1024 ] && [ "$2" -le 65535 ] || die "$1 needs a port number between 1024 and 65535 (got '$2')."; }
 while [ $# -gt 0 ]; do
   case "$1" in
-    --port) PORT="${2:?--port needs a device, e.g. /dev/ttyUSB0}"; shift 2 ;;
+    --port) PORT="${2:?--port needs a device, e.g. /dev/serial/by-path/…}"; shift 2 ;;
     /dev/*) PORT="$1"; shift ;;
     --headless) HEADLESS=1; shift ;;
+    --name) NAME="${2:?--name needs a name, e.g. c2}"; shift 2 ;;
+    --port-meshcore) num "$1" "${2:-}"; PORT_APP="$2"; shift 2 ;;
+    --port-reticulum) num "$1" "${2:-}"; PORT_RNS="$2"; shift 2 ;;
+    --port-observer) num "$1" "${2:-}"; PORT_OBS="$2"; OBSERVE=1; shift 2 ;;
+    --observe) OBSERVE=1; shift ;;
+    --rns-config) RNS_DIR_OPT="${2:?--rns-config needs a directory}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown argument: $1 (reticore --help)" ;;
   esac
@@ -70,14 +85,56 @@ case "$SPLITTER_HOST" in
     die "Refusing to expose coresplitter on '$SPLITTER_HOST': it has no authentication, anyone on the network would control your radio. Use an SSH tunnel or WireGuard instead (docs/security.md)." ;;
 esac
 
+# ------------------------------------------------------------------ instance
+# The default instance keeps the 0.1 locations (~/.reticulum, ~/.nomadnetwork, state in
+# $STATE_ROOT). A named instance gets its own of everything, so two radios can run side by side.
+if [ -n "$NAME" ]; then
+  [[ "$NAME" =~ ^[a-z0-9][a-z0-9-]{0,19}$ ]] || die "--name: lowercase letters, digits and '-' only, 20 characters at most (e.g. c2)."
+  [ "$NAME" = default ] && NAME=""
+fi
+set_instance() {  # set_instance NAME ("" = default): every per-instance path and setting
+  local n="$1"
+  if [ -z "$n" ]; then
+    STATE="$STATE_ROOT"; RNS_DIR="${RNS_DIR_OPT:-$HOME/.reticulum}"; NN_DIR=""
+    CS_DATA="${CORESPLITTER_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/coresplitter}"; TAG="reticore"
+  else
+    STATE="$STATE_ROOT/$n"; RNS_DIR="${RNS_DIR_OPT:-$HOME/.reticulum-$n}"; NN_DIR="$HOME/.nomadnetwork-$n"
+    CS_DATA="${XDG_DATA_HOME:-$HOME/.local/share}/coresplitter-$n"; TAG="reticore:$n"
+  fi
+  # An instance remembers the Reticulum directory it was started with (--rns-config).
+  if [ -z "$RNS_DIR_OPT" ] && [ -f "$STATE/instance.env" ]; then
+    local recorded; recorded="$(sed -n 's/^RNS_DIR=//p' "$STATE/instance.env")"
+    [ -n "$recorded" ] && RNS_DIR="$recorded"
+  fi
+  RNS_CONFIG="$RNS_DIR/config"
+}
+set_instance "$NAME"
+PORT_APP="${PORT_APP:-5000}"; PORT_RNS="${PORT_RNS:-5001}"; PORT_OBS="${PORT_OBS:-$((PORT_RNS + 1))}"
+[ "$PORT_APP" != "$PORT_RNS" ] || die "--port-meshcore and --port-reticulum must differ."
+if [ "$OBSERVE" = 1 ]; then
+  [ "$PORT_OBS" != "$PORT_APP" ] && [ "$PORT_OBS" != "$PORT_RNS" ] || die "--port-observer must differ from the other two ports."
+fi
+mkdir -p "$STATE"; chmod 700 "$STATE_ROOT" "$STATE"
+
+# All instances known on this computer: "" (default) and every named state directory.
+instances() { echo ""; local d; for d in "$STATE_ROOT"/*/; do [ -f "$d/instance.env" ] && basename "$d"; done; }
+# Ports recorded by an instance when it started (status, stop, orphan detection).
+load_ports() {  # load_ports NAME -> sets I_APP I_RNS I_OBS (empty if unknown)
+  local f; I_APP=""; I_RNS=""; I_OBS=""
+  if [ -z "$1" ]; then f="$STATE_ROOT/instance.env"; else f="$STATE_ROOT/$1/instance.env"; fi
+  [ -f "$f" ] || return 0
+  I_APP="$(sed -n 's/^PORT_APP=//p' "$f")"; I_RNS="$(sed -n 's/^PORT_RNS=//p' "$f")"; I_OBS="$(sed -n 's/^PORT_OBS=//p' "$f")"
+}
+
 # ------------------------------------------------------------------ process tracking
-# Each component started has $STATE/<name>.pid. The command line is checked before
-# killing, so a PID reused by another program is never touched.
-declare -A PATTERN=( [coresplitter]="coresplitter" [meshcore-open]="meshcore_open" [rnsd]="rnsd" )
+# Each component started has $STATE/<name>.pid, written BY the process itself just before it
+# becomes the program (exec), so the PID is always the program's own, whatever setsid does.
+# The command line is checked before killing, so a PID reused by another program is never touched.
+declare -A PATTERN=( [coresplitter]="coresplitter" [meshcore-open]="meshcore_open" [rnsd]="rnsd" [nomadnet]="nomadnet.nomadnet" [observer]="meshcore_packet_capture" )
 STARTED=()
 
-alive() {
-  local f="$STATE/$1.pid" pid
+alive() {  # alive component [statedir]
+  local f="${2:-$STATE}/$1.pid" pid
   [ -f "$f" ] || return 1
   pid="$(cat "$f")"
   if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null \
@@ -87,34 +144,56 @@ alive() {
   rm -f "$f"; return 1
 }
 
-stop_one() {
-  alive "$1" || return 0
-  local pid; pid="$(cat "$STATE/$1.pid")"
+stop_one() {  # stop_one component [statedir]
+  local dir="${2:-$STATE}"
+  alive "$1" "$dir" || return 0
+  local pid; pid="$(cat "$dir/$1.pid")"
   info "stopping $1 (pid $pid)…"
-  pkill -TERM -P "$pid" 2>/dev/null; kill -TERM "$pid" 2>/dev/null
+  kill -TERM "$pid" 2>/dev/null; pkill -TERM -P "$pid" 2>/dev/null
   for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
   if kill -0 "$pid" 2>/dev/null; then
     warn "$1 does not answer: killing it"; pkill -KILL -P "$pid" 2>/dev/null; kill -KILL "$pid" 2>/dev/null
   fi
-  rm -f "$STATE/$1.pid"
+  rm -f "$dir/$1.pid"
+}
+
+# PIDs recorded by any instance (never treated as orphans).
+tracked_pids() { local d; for d in "$STATE_ROOT" "$STATE_ROOT"/*/; do cat "$d"/*.pid 2>/dev/null; done; }
+
+# A coresplitter whose PID file is gone (reticore killed or interrupted at a bad moment) keeps the
+# radio and its ports. It is recognised by its executable (Reticore's own binary, run by this user),
+# by not being recorded by any instance, and by serving one of the given ports. A coresplitter
+# started by hand on other ports (another radio) is left alone.
+orphan_splitters() {  # orphan_splitters PORT…
+  local p want ports; want="$(readlink -f "$CS_BIN" 2>/dev/null)" || return 0
+  [ -n "$want" ] && [ $# -gt 0 ] || return 0
+  ports="$(IFS='|'; echo "$*")"
+  local tracked; tracked=" $(tracked_pids | tr '\n' ' ') "
+  for p in $(pgrep -u "$(id -u)" -x coresplitter 2>/dev/null); do
+    [ "$(readlink -f "/proc/$p/exe" 2>/dev/null)" = "$want" ] || continue
+    [[ "$tracked" == *" $p "* ]] && continue
+    tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -Eq "^CORESPLITTER_TCP_FRONTEND_PORT=(.*,)?($ports)(,.*)?$" || continue
+    echo "$p"
+  done
 }
 
 cleanup() {
   trap - EXIT INT TERM
   [ "${#STARTED[@]}" -eq 0 ] && return
   echo
-  local i; for (( i=${#STARTED[@]}-1; i>=0; i-- )); do stop_one "${STARTED[$i]}"; done   # app, rnsd, coresplitter
+  local i; for (( i=${#STARTED[@]}-1; i>=0; i-- )); do stop_one "${STARTED[$i]}"; done   # app, observer, rnsd, coresplitter
   ok "everything is stopped."
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-start_bg() {  # start_bg name command… — background, log in $STATE/name.log
+start_bg() {  # start_bg name command… — background, own session, log in $STATE/name.log
   local name="$1"; shift
   printf '\n===== %s — start =====\n' "$(date '+%F %T')" >> "$STATE/$name.log"
+  rm -f "$STATE/$name.pid"
   # Own session: Ctrl+C reaches reticore only, which then stops each part in order.
-  setsid "$@" < /dev/null >> "$STATE/$name.log" 2>&1 &
-  echo $! > "$STATE/$name.pid"
+  setsid bash -c 'echo $$ > "$1"; shift; exec "$@"' _ "$STATE/$name.pid" "$@" < /dev/null >> "$STATE/$name.log" 2>&1 &
+  for _ in $(seq 1 50); do [ -s "$STATE/$name.pid" ] && break; sleep 0.1; done
   STARTED+=("$name")
 }
 
@@ -128,17 +207,68 @@ wait_forever() {  # used by --headless and splitter: wait until Ctrl+C or a comp
   done
 }
 
+write_instance_env() {
+  cat > "$STATE/instance.env" <<EOF
+# Written by reticore $RETICORE_VERSION on $(date '+%F %T')
+NAME=$NAME
+MODE=$MODE
+RADIO=$PORT
+PORT_APP=$PORT_APP
+PORT_RNS=$PORT_RNS
+PORT_OBS=$([ "$OBSERVE" = 1 ] && echo "$PORT_OBS")
+RNS_DIR=$RNS_DIR
+EOF
+}
+
 # ------------------------------------------------------------------ checks
 need_reticulum() {
   "$PY" -c 'import RNS, LXMF, nomadnet' 2>/dev/null || die "Reticulum/NomadNet not found in $VENV: run install.sh first."
-  [ -f "$RNS_CONFIG" ] && [ -f "$HOME/.reticulum/interfaces/SmartMeshCoreInterface.py" ] \
-    || die "Reticore Reticulum configuration missing (~/.reticulum): run install.sh first."
+  [ -z "$NAME" ] || [ -n "$RNS_DIR_OPT" ] || make_instance_config
+  [ -f "$RNS_CONFIG" ] && [ -f "$RNS_DIR/interfaces/SmartMeshCoreInterface.py" ] \
+    || die "Reticulum configuration missing ($RNS_DIR): run install.sh first."
+  # Two rnsd with the same instance_name would attach to each other instead of running apart.
+  if [ "$(realpath -m "$RNS_DIR")" != "$(realpath -m "$HOME/.reticulum")" ]; then
+    local mine theirs
+    mine="$(sed -n 's/^\s*instance_name\s*=\s*//p' "$RNS_CONFIG" | head -1)"
+    theirs="$(sed -n 's/^\s*instance_name\s*=\s*//p' "$HOME/.reticulum/config" 2>/dev/null | head -1)"
+    [ "${mine:-default}" != "${theirs:-default}" ] \
+      || die "$RNS_CONFIG uses the same instance_name as ~/.reticulum ('${mine:-default}'): give it another one, e.g. instance_name = reticore-${NAME:-2}."
+  fi
+}
+# First use of a named instance: copy the default Reticulum config (interface block, duty cycle,
+# private channel) into ~/.reticulum-NAME, with its own instance_name. The identity is NOT copied:
+# rnsd creates a new one, so each radio has its own Reticulum address.
+make_instance_config() {
+  [ -f "$RNS_CONFIG" ] && return 0
+  [ -f "$HOME/.reticulum/config" ] || die "~/.reticulum/config missing: run install.sh first."
+  mkdir -p "$RNS_DIR/interfaces"; chmod 700 "$RNS_DIR" "$RNS_DIR/interfaces"
+  install -m 600 "$HOME/.reticulum/interfaces/SmartMeshCoreInterface.py" "$RNS_DIR/interfaces/"
+  "$PY" - "$HOME/.reticulum/config" "$RNS_CONFIG" "reticore-$NAME" <<'EOF' || die "Could not create $RNS_CONFIG."
+import sys
+from RNS.vendor.configobj import ConfigObj
+c = ConfigObj(sys.argv[1], encoding="utf-8")
+c.filename = sys.argv[2]
+c.setdefault("reticulum", {})["instance_name"] = sys.argv[3]
+c.write()
+EOF
+  chmod 600 "$RNS_CONFIG"
+  ok "new Reticulum config for instance '$NAME': $RNS_CONFIG (instance_name reticore-$NAME, its own identity)"
 }
 need_splitter() { [ -x "$CS_BIN" ] || die "coresplitter is not installed ($CS_BIN): run install.sh first."; }
 need_gui() {
   [ "$HEADLESS" = 1 ] && return
   [ -x "$MO_BIN" ] || die "meshcore-open is not installed ($MO_BIN): run install.sh first, or use --headless."
   [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || die "No graphical session: use --headless (and connect your app through an SSH tunnel)."
+}
+need_observer() {
+  [ "$OBSERVE" = 1 ] || return 0
+  "$OBS_VENV/bin/python" -I -c 'import meshcore_packet_capture' 2>/dev/null \
+    || die "--observe: the Beacon observer is not installed. Run: ./install.sh --with-observer"
+  [ -f "$OBS_CONF" ] || die "--observe: $OBS_CONF is missing. Run: ./install.sh --with-observer"
+  # shellcheck source=/dev/null
+  . "$OBS_CONF"
+  [ -n "${OBS_IATA:-}" ] && [ -n "${OBS_AUDIENCE:-}" ] && [ -n "${OBS_BROKER_HOST:-}" ] \
+    || die "--observe: set OBS_IATA, OBS_AUDIENCE and OBS_BROKER_HOST in $OBS_CONF (your Beacon broker)."
 }
 
 pick_radio() {
@@ -148,27 +278,28 @@ pick_radio() {
     case "${#radios[@]}" in
       0) die "No radio found (no /dev/ttyUSB*, no /dev/ttyACM*). Plug in the companion with a DATA cable, or press RST." ;;
       1) PORT="${radios[0]}" ;;
-      *) die "Several radios plugged in: ${radios[*]}. Choose one: reticore $MODE --port ${radios[0]}" ;;
+      *) die "Several radios plugged in: ${radios[*]}. Choose one: reticore $MODE --port DEV (names that do not change: ls /dev/serial/by-path/)" ;;
     esac
   fi
   [ -e "$PORT" ] || die "$PORT does not exist."
   [ -r "$PORT" ] && [ -w "$PORT" ] || die "No permission on $PORT: join the dialout group (sudo usermod -aG dialout $USER), then log out and back in."
   if fuser "$PORT" >/dev/null 2>&1; then
-    die "$PORT is already used by another program (see: fuser -v $PORT). Close it, or run: reticore stop."
+    die "$PORT is already used by another program (see: fuser -v $PORT; reticore status). Close it, or run: reticore stop."
   fi
   info "radio: $PORT"
 }
 
-foreign_rnsd() {  # rnsd processes not started by reticore that use OUR config (~/.reticulum)
-  local mine pid cmd
+foreign_rnsd() {  # rnsd processes not started by reticore that use THIS instance's Reticulum config
+  local mine pid cmd cfg
   mine="$(cat "$STATE/rnsd.pid" 2>/dev/null || echo x)"
   for pid in $(pgrep -u "$(id -u)" -f '(bin/rnsd|RNS\.Utilities\.rnsd)' 2>/dev/null); do
     [ "$pid" = "$mine" ] && continue
     cmd="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)" || continue
     case "$cmd" in *python*|*/rnsd\ *|*/rnsd) ;; *) continue ;; esac   # skip shells whose text mentions rnsd
-    # an rnsd with another --config (e.g. a second radio for tests) does not compete with ours
-    if [[ "$cmd" =~ (--config|-c)[[:space:]]+([^[:space:]]+) ]] \
-       && [ "$(realpath -m "${BASH_REMATCH[2]}")" != "$(realpath -m "$HOME/.reticulum")" ]; then continue; fi
+    if [[ "$cmd" =~ (--config|-c)[[:space:]]+([^[:space:]]+) ]]; then cfg="${BASH_REMATCH[2]}"; else cfg="$HOME/.reticulum"; fi
+    # an rnsd with another config (another instance, a second radio for tests) does not compete with ours
+    [ "$(realpath -m "$cfg")" = "$(realpath -m "$RNS_DIR")" ] || continue
+    [[ " $(tracked_pids | tr '\n' ' ') " == *" $pid "* ]] && continue
     echo "$pid"
   done
 }
@@ -207,10 +338,10 @@ EOF
   esac
 }
 
-# Rewrites the [[Smart MeshCore Interface]] block of ~/.reticulum/config (comments kept).
+# Rewrites the [[Smart MeshCore Interface]] block of the Reticulum config (comments kept).
 set_reticulum() {  # set_reticulum serial /dev/ttyUSB0 CAP | set_reticulum tcp 5001 CAP
   local transport="$1" target="$2" cap="$3"
-  "$PY" - "$RNS_CONFIG" "$transport" "$target" "$cap" "$SPLITTER_HOST" <<'EOF' || die "Could not update ~/.reticulum/config ([[Smart MeshCore Interface]] block missing?)."
+  "$PY" - "$RNS_CONFIG" "$transport" "$target" "$cap" "$SPLITTER_HOST" <<'EOF' || die "Could not update $RNS_CONFIG ([[Smart MeshCore Interface]] block missing?)."
 import sys
 from RNS.vendor.configobj import ConfigObj
 path, transport, target, cap, host = sys.argv[1:6]
@@ -231,55 +362,66 @@ s["duty_cycle_exempt_handshake"] = "no"
 c.write()
 EOF
   chmod 600 "$RNS_CONFIG"
-  if [ "$transport" = serial ]; then info "Reticulum: radio $target over USB, duty-cycle cap $cap"
-  else info "Reticulum: through coresplitter $SPLITTER_HOST:$target, duty-cycle cap $cap (shared radio)"; fi
+  if [ "$transport" = serial ]; then info "Reticulum ($RNS_DIR): radio $target over USB, duty-cycle cap $cap"
+  else info "Reticulum ($RNS_DIR): through coresplitter $SPLITTER_HOST:$target, duty-cycle cap $cap (shared radio)"; fi
 }
 
 # ------------------------------------------------------------------ components
 start_splitter() {
   need_splitter
-  alive coresplitter && die "coresplitter is already running (started by another reticore). Run: reticore stop."
-  listening "$PORT_APP" && die "Port $PORT_APP is already taken (another coresplitter?). Check with: ss -ltnp, or run: reticore stop."
+  alive coresplitter && die "coresplitter is already running for this instance. Run: reticore stop${NAME:+ --name $NAME}"
+  local ports=("$PORT_APP" "$PORT_RNS"); [ "$OBSERVE" = 1 ] && ports+=("$PORT_OBS")
+  local o; o="$(orphan_splitters "${ports[@]}")"
+  [ -n "$o" ] && die "A coresplitter left over from an interrupted reticore holds ports ${ports[*]} (pid $(echo $o)). Run: reticore stop"
+  local p; for p in "${ports[@]}"; do
+    listening "$p" && die "Port $p is already taken (another reticore instance? see: reticore status). Choose other ports with --port-meshcore / --port-reticulum$([ -z "$NAME" ] && echo " and a --name")."
+  done
   pick_radio
   sync_clock
   mkdir -p "$CS_DATA"; chmod 700 "$CS_DATA"
+  write_instance_env
   start_bg coresplitter env \
     CORESPLITTER_SERIAL_PORT="$PORT" CORESPLITTER_BAUD_RATE=115200 \
-    CORESPLITTER_TCP_FRONTEND_HOST="$SPLITTER_HOST" CORESPLITTER_TCP_FRONTEND_PORT="$PORT_APP,$PORT_RNS" \
+    CORESPLITTER_TCP_FRONTEND_HOST="$SPLITTER_HOST" CORESPLITTER_TCP_FRONTEND_PORT="$(IFS=,; echo "${ports[*]}")" \
     CORESPLITTER_DATA_DIR="$CS_DATA" CORESPLITTER_LOG_LEVEL="${CORESPLITTER_LOG_LEVEL:-info}" \
     "$CS_BIN"
   info "coresplitter: reading contacts and channels from the radio…"
+  local up=0
   for _ in $(seq 1 60); do
     alive coresplitter || { tail -n 15 "$STATE/coresplitter.log" >&2; die "coresplitter exited (log above)."; }
-    listening "$PORT_APP" && listening "$PORT_RNS" && break
+    up=1; for p in "${ports[@]}"; do listening "$p" || up=0; done
+    [ "$up" = 1 ] && break
     sleep 0.5
   done
-  listening "$PORT_APP" || { tail -n 15 "$STATE/coresplitter.log" >&2; die "coresplitter is not listening after 30 s (radio stuck? press RST)."; }
-  ok "coresplitter ready: $SPLITTER_HOST:$PORT_APP (MeshCore app) and $SPLITTER_HOST:$PORT_RNS (Reticulum)"
+  [ "$up" = 1 ] || { tail -n 15 "$STATE/coresplitter.log" >&2; die "coresplitter is not listening after 30 s (radio stuck? press RST)."; }
+  ok "coresplitter ready: $SPLITTER_HOST:$PORT_APP (MeshCore app), $SPLITTER_HOST:$PORT_RNS (Reticulum)$([ "$OBSERVE" = 1 ] && echo ", $SPLITTER_HOST:$PORT_OBS (observer)")"
 }
 
 start_gui() {
   [ "$HEADLESS" = 1 ] && { info "headless: connect your MeshCore app to $SPLITTER_HOST:$PORT_APP (TCP)."; return; }
   alive meshcore-open && { warn "meshcore-open is already open."; return; }
-  ( cd "$(dirname "$MO_BIN")" && exec setsid "$MO_BIN" ) < /dev/null >> "$STATE/meshcore-open.log" 2>&1 &
-  echo $! > "$STATE/meshcore-open.pid"; STARTED+=("meshcore-open")
+  printf '\n===== %s — start =====\n' "$(date '+%F %T')" >> "$STATE/meshcore-open.log"
+  ( cd "$(dirname "$MO_BIN")" && exec setsid bash -c 'echo $$ > "$1"; shift; exec "$@"' _ "$STATE/meshcore-open.pid" "$MO_BIN" ) \
+    < /dev/null >> "$STATE/meshcore-open.log" 2>&1 &
+  for _ in $(seq 1 50); do [ -s "$STATE/meshcore-open.pid" ] && break; sleep 0.1; done
+  STARTED+=("meshcore-open")
   ok "meshcore-open is open. In the app: TCP/IP → Endpoint $SPLITTER_HOST, Port $PORT_APP → Connect"
 }
 
 start_rnsd() {
   need_reticulum
-  alive rnsd && die "rnsd is already running (started by another reticore). Run: reticore stop."
+  alive rnsd && die "rnsd is already running for this instance. Run: reticore stop${NAME:+ --name $NAME}"
   local others; others="$(foreign_rnsd)"
-  [ -z "$others" ] || die "An rnsd started outside reticore is running (pid $(echo $others)). Stop it first (Ctrl+C in its terminal, or kill $(echo $others))."
+  [ -z "$others" ] || die "An rnsd started outside reticore uses $RNS_DIR (pid $(echo $others)). Stop it first (Ctrl+C in its terminal, or kill $(echo $others))."
   : >> "$STATE/rnsd.log"
   local from; from=$(( $(wc -l < "$STATE/rnsd.log") + 1 ))
-  start_bg rnsd env PYTHONUNBUFFERED=1 "$PY" -m RNS.Utilities.rnsd
+  start_bg rnsd env PYTHONUNBUFFERED=1 "$PY" -m RNS.Utilities.rnsd --config "$RNS_DIR"
   info "rnsd: starting Reticulum…"
   for _ in $(seq 1 60); do
     alive rnsd || { tail -n 20 "$STATE/rnsd.log" >&2; die "rnsd exited (log above)."; }
     if tail -n +"$from" "$STATE/rnsd.log" | grep -q 'Started rnsd'; then
       tail -n +"$from" "$STATE/rnsd.log" | grep -q 'another shared local instance' \
-        && warn "rnsd attached to another running Reticulum instance: this is not expected."
+        && warn "rnsd attached to another running Reticulum instance: this is not expected (same instance_name?)."
       ok "rnsd ready (log: $STATE/rnsd.log)"
       return
     fi
@@ -300,31 +442,131 @@ wait_interface_online() {  # best effort: report when the Smart interface talks 
   warn "the Smart MeshCore Interface is not online yet (it keeps retrying): see $STATE/rnsd.log"
 }
 
+# Passive Beacon observer (meshcore-packet-capture) on the coresplitter observer port. It never
+# sends adverts nor neighbour queries, and signs its broker token ON the radio (the private key
+# never leaves it). It gives up when the radio disappears for a while, so it runs in a loop that
+# restarts it after 10 s.
+start_observer() {
+  [ "$OBSERVE" = 1 ] || return 0
+  alive observer && die "the observer is already running for this instance. Run: reticore stop${NAME:+ --name $NAME}"
+  local toml="$STATE/observer.toml"
+  mkdir -p "$STATE/observer-data"
+  cat > "$toml" <<EOF
+# Written by reticore $RETICORE_VERSION from $OBS_CONF — do not edit, edit observer.conf instead.
+[general]
+iata = "$OBS_IATA"
+log_level = "INFO"
+
+[topics]
+status = "meshcore/{IATA}/{PUBLIC_KEY}/status"
+packets = "meshcore/{IATA}/{PUBLIC_KEY}/packets"
+
+[capture]
+connection_type = "tcp"
+tcp_host = "$SPLITTER_HOST"
+tcp_port = $PORT_OBS
+advert_interval_hours = 0          # passive: never sends adverts
+data_dir = "$STATE/observer-data"
+binary_interface_enabled = false
+
+[[broker]]
+name = "beacon"
+enabled = true
+server = "$OBS_BROKER_HOST"
+port = ${OBS_BROKER_PORT:-8883}
+transport = "${OBS_TRANSPORT:-websockets}"
+websocket_path = "${OBS_WEBSOCKET_PATH:-/}"
+keepalive = 60
+qos = 0
+retain = false
+neighbors = false                  # no neighbour queries (they would transmit)
+
+[broker.tls]
+enabled = ${OBS_TLS:-false}
+
+[broker.auth]
+method = "token"                   # token signed ON the radio
+audience = "$OBS_AUDIENCE"
+token_ttl = 3600
+EOF
+  chmod 600 "$toml"
+  start_bg observer bash -c '
+    trap "kill \$c 2>/dev/null; exit 0" TERM INT
+    while :; do
+      "$1" -I -m meshcore_packet_capture --config "$2" & c=$!; wait $c
+      echo "[reticore] observer exited ($?): restarting in 10 s"
+      sleep 10 & c=$!; wait $c
+    done' _ "$OBS_VENV/bin/python" "$toml"
+  for _ in $(seq 1 40); do
+    alive observer || { tail -n 15 "$STATE/observer.log" >&2; die "the observer exited (log above)."; }
+    grep -q "Connected to MQTT broker" "$STATE/observer.log" 2>/dev/null && { ok "observer connected to the Beacon broker $OBS_BROKER_HOST:${OBS_BROKER_PORT:-8883} (IATA $OBS_IATA)"; return; }
+    sleep 0.5
+  done
+  warn "the observer is not connected to the broker yet (it keeps retrying): see $STATE/observer.log"
+}
+
 run_nomadnet() {
   if [ "$HEADLESS" = 1 ]; then wait_forever; return; fi
   info "NomadNet: Network tab → Announce to make yourself known; shortcuts (Quit included) at the bottom."
   sleep 1
-  "$PY" -m nomadnet.nomadnet
+  local args=(); [ -n "$NN_DIR" ] && args=(--config "$NN_DIR" --rnsconfig "$RNS_DIR")
+  # Foreground (it needs the terminal), but with a PID file so that 'reticore stop' run from
+  # another terminal can close it too: exec keeps the PID of the bash that wrote the file.
+  bash -c 'echo $$ > "$1"; shift; exec "$@"' _ "$STATE/nomadnet.pid" "$PY" -m nomadnet.nomadnet "${args[@]}"
+  rm -f "$STATE/nomadnet.pid"
+  restore_tty
+}
+
+# NomadNet stopped by a signal does not restore the terminal (alternate screen, hidden cursor,
+# mouse reporting): put it back so the shell is usable again.
+restore_tty() {
+  [ -t 1 ] || return 0
+  printf '\033[?1000l\033[?1002l\033[?1006l\033[?1049l\033[?25h'
+  stty sane 2>/dev/null || true
 }
 
 rnsd_log_mark() { : >> "$STATE/rnsd.log"; echo $(( $(wc -l < "$STATE/rnsd.log") + 1 )); }
 
+stop_instance() {  # stop_instance NAME
+  set_instance "$1"
+  local n; for n in nomadnet meshcore-open observer rnsd coresplitter; do stop_one "$n"; done   # apps first
+}
+
+status_instance() {  # status_instance NAME
+  set_instance "$1"; load_ports "$1"
+  local any=0 n
+  for n in coresplitter meshcore-open rnsd nomadnet observer; do alive "$n" && any=1; done
+  [ -z "$1" ] || [ "$any" = 1 ] || { info "instance $1: stopped"; return; }
+  echo "${B}Instance ${1:-default}${N}  (Reticulum config: $RNS_DIR)"
+  for n in coresplitter meshcore-open rnsd nomadnet observer; do
+    if alive "$n"; then ok "$n: running (pid $(cat "$STATE/$n.pid"))"; elif [ "$n" != observer ]; then info "$n: stopped"; fi
+  done
+  if [ "$any" = 1 ] && [ -n "$I_APP" ]; then
+    local p; for p in $I_APP $I_RNS $I_OBS; do listening "$p" && info "port $p: listening"; done
+    local radio; radio="$(sed -n 's/^RADIO=//p' "$STATE/instance.env" 2>/dev/null)"; [ -n "$radio" ] && info "radio: $radio"
+  fi
+  [ -f "$RNS_CONFIG" ] && info "Reticulum: $(grep -E '^\s*(transport|port|tcp_port|duty_cycle_max_fraction|channel_name) *=' "$RNS_CONFIG" | tr -s ' ' | tr '\n' ' ')"
+}
+
 # ------------------------------------------------------------------ modes
 case "$MODE" in
   mesh)
-    need_splitter; need_gui
+    need_splitter; need_gui; need_observer
     start_splitter
+    start_observer
     start_gui
     if [ "$HEADLESS" = 1 ]; then wait_forever
     else info "Close meshcore-open (or press Ctrl+C here) to stop everything."
-         wait "$(cat "$STATE/meshcore-open.pid")" 2>/dev/null; fi
+         while alive meshcore-open; do sleep 1; done; fi
     ;;
 
   reticulum)
+    [ "$OBSERVE" = 1 ] && die "--observe needs coresplitter to share the radio: use 'reticore all' or 'reticore mesh'."
     need_reticulum
-    alive coresplitter && die "coresplitter holds the radio: use 'reticore all', or run 'reticore stop' first."
+    alive coresplitter && die "coresplitter holds the radio for this instance: use 'reticore all', or run 'reticore stop${NAME:+ --name $NAME}' first."
     pick_radio
     sync_clock
+    write_instance_env
     set_reticulum serial "$PORT" "$DUTY_SOLO"
     mark="$(rnsd_log_mark)"
     start_rnsd
@@ -333,43 +575,58 @@ case "$MODE" in
     ;;
 
   all)
-    need_reticulum; need_splitter; need_gui
+    need_reticulum; need_splitter; need_gui; need_observer
     start_splitter
     set_reticulum tcp "$PORT_RNS" "$DUTY_SHARED"
     mark="$(rnsd_log_mark)"
     start_rnsd
     wait_interface_online "$mark"
+    start_observer
     start_gui
     [ "$HEADLESS" = 1 ] || info "Quitting NomadNet also closes meshcore-open, rnsd and coresplitter."
     run_nomadnet
     ;;
 
   splitter)
+    need_observer
     start_splitter
+    start_observer
     wait_forever
     ;;
 
   status)
     echo "Reticore $RETICORE_VERSION"
-    for n in coresplitter meshcore-open rnsd; do
-      if alive "$n"; then ok "$n: running (pid $(cat "$STATE/$n.pid"))"; else info "$n: stopped"; fi
-    done
-    r="$(foreign_rnsd)"; [ -n "$r" ] && warn "rnsd started outside reticore: pid $(echo $r)"
-    for p in "$PORT_APP" "$PORT_RNS"; do listening "$p" && info "port $p: listening"; done
+    mapfile -t list < <(instances)
+    for i in "${list[@]}"; do status_instance "$i"; done
+    for i in "${list[@]}"; do set_instance "$i"; r="$(foreign_rnsd)"; [ -n "$r" ] && warn "rnsd started outside reticore on ${RNS_DIR}: pid $(echo $r)"; done
+    allports=(5000 5001); for i in "${list[@]}"; do load_ports "$i"; allports+=($I_APP $I_RNS $I_OBS); done
+    r="$(orphan_splitters "${allports[@]}")"; [ -n "$r" ] && warn "coresplitter left over from an interrupted run: pid $(echo $r) (reticore stop removes it)"
+    TAG="reticore"
     radios="$(ls /dev/ttyUSB* /dev/ttyACM* 2>/dev/null)"
     if [ -z "$radios" ]; then info "no radio plugged in"; else
       for d in $radios; do
         who="$(fuser "$d" 2>/dev/null | xargs -r ps -o comm= -p 2>/dev/null | sort -u | tr '\n' ' ')"
-        info "radio $d: ${who:-free}"
+        bp="$(for l in /dev/serial/by-path/*; do [ "$(readlink -f "$l")" = "$d" ] && [[ "$l" != *usbv2* ]] && echo "$l"; done | head -1)"
+        info "radio $d${bp:+ ($bp)}: ${who:-free}"
       done
     fi
-    [ -f "$RNS_CONFIG" ] && info "Reticulum: $(grep -E '^\s*(transport|port|tcp_port|duty_cycle_max_fraction) *=' "$RNS_CONFIG" | tr -s ' ' | tr '\n' ' ')"
     ;;
 
   stop)
-    for n in meshcore-open rnsd coresplitter; do stop_one "$n"; done
-    r="$(foreign_rnsd)"; [ -n "$r" ] && warn "an rnsd started outside reticore is still running (pid $(echo $r)): not touching it."
-    ok "nothing started by reticore is running."
+    if [ -n "$NAME" ]; then list=("$NAME"); else mapfile -t list < <(instances); fi
+    allports=()
+    for i in "${list[@]}"; do load_ports "$i"; allports+=($I_APP $I_RNS $I_OBS); stop_instance "$i"; done
+    [ -z "$NAME" ] && allports+=(5000 5001)   # 0.1 runs recorded no ports
+    TAG="reticore"
+    for p in $(orphan_splitters "${allports[@]}"); do
+      info "stopping a coresplitter left over from an interrupted run (pid $p)…"
+      kill -TERM "$p" 2>/dev/null
+      for _ in $(seq 1 20); do kill -0 "$p" 2>/dev/null || break; sleep 0.5; done
+      kill -0 "$p" 2>/dev/null && kill -KILL "$p" 2>/dev/null
+    done
+    for i in "${list[@]}"; do set_instance "$i"; r="$(foreign_rnsd)"; [ -n "$r" ] && warn "an rnsd started outside reticore is still running on $RNS_DIR (pid $(echo $r)): not touching it."; done
+    TAG="reticore"
+    ok "nothing started by reticore is running${NAME:+ for instance $NAME}."
     ;;
 
   --version|version) echo "reticore $RETICORE_VERSION" ;;

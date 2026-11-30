@@ -58,3 +58,21 @@ The firmware counter is the reference. The Smart MeshCore Interface can record i
 (`packet_capture_enabled = yes`); the verdict of a ≥ 75-minute load test must be ≤ 10 % of every
 hour. A limiter driven directly by `tx_air_secs` (planned upstream contribution) would make the
 margin unnecessary.
+
+### Result (25 November 2026)
+
+85 minutes of continuous LXMF load between two Heltec V3 radios (MeshCore 1.18.0, EU/UK Narrow,
+SF8 / 62.5 kHz / CR 4/8), cap 6 %, firmware counter read every minute:
+
+| Radio | Worst 60-minute window | Share of the hour | Limit |
+| --- | --- | --- | --- |
+| Sender | 228 s | 6.33 % | 10 % |
+| Receiver (ACKs, proofs) | 79 s | 2.19 % | 10 % |
+
+Verdict: **compliant**. The interface's estimate (216 s) was 5.6 % below the firmware counter, so a
+6 % cap gives about 6.3 % real airtime.
+
+What it costs: the first 11 kB message was delivered in 157 s and used most of the hour's budget.
+The next ones were held by the limiter for up to 41 minutes, longer than LXMF waits, and failed
+(1 of 14 delivered). Over LoRa, keep Reticulum to short messages (text, around 1 kB) and send files
+over IP.

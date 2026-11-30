@@ -7,6 +7,7 @@
 #   2. meshcore-open (official Linux build of the MeshCore GUI, SHA256-checked)
 #   3. coresplitter (MeshCore companion multiplexer), built from a pinned commit, without BLE
 #   4. the `reticore` command and desktop menu entries
+#   5. optional (--with-observer): the passive Beacon observer used by `reticore … --observe`
 #
 # Usage: ./install.sh [options]
 #   --yes                    answer "yes" to every question (package installs, dialout group)
@@ -15,18 +16,19 @@
 #   --no-meshcore-open       skip step 2
 #   --no-coresplitter        skip step 3
 #   --coresplitter-bin FILE  use an already-built coresplitter binary instead of compiling
+#   --with-observer          also install the Beacon observer (meshcore-packet-capture v2.2.1)
 #   --uninstall              remove Reticore (keeps your identities in ~/.reticulum, ~/.nomadnetwork)
 #   -h, --help               show this help
 set -euo pipefail
 
-RETICORE_VERSION="0.1.1"
+RETICORE_VERSION="0.2.0"
 
 # ------------------------------------------------------------------ pinned versions
 MO_VERSION="99.0.3"
 MO_URL="https://github.com/zjs81/meshcore-open/releases/download/BETA-${MO_VERSION}/meshcore-open-${MO_VERSION}-linux.zip"
 MO_SHA256="f2f3feada6d87083f88a127963d3d97051d198ca58a187b208d47a76c8ea4b3b"
 CS_REPO="https://github.com/ogarcia/coresplitter.git"
-CS_COMMIT="1a92a9c0e691f7a6065628da742c45341b5d8adc"
+CS_COMMIT="c05c80abb491147c647e1bac29edea594bbb58da"
 SMCI_COMMIT="5038e023fa505beb2285e6a89d5b21ad57e0ccf7"
 SMCI_URL="https://raw.githubusercontent.com/afit21/Reticulum-Smart-MeshCore-Interface/${SMCI_COMMIT}/Interface/SmartMeshCoreInterface.py"
 SMCI_SHA256="e5f150f1d9c4bab4fe1c89b96f78392eb5490b80f4b886e33d4f09efde4125ec"
@@ -39,6 +41,7 @@ CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/reticore"
 DESKTOP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 BIN_DIR="$HOME/.local/bin"
 VENV="$DATA/venv"
+OBS_VENV="$DATA/obs-venv"
 MO_DIR="$DATA/meshcore-open-$MO_VERSION"
 MO_BIN="$MO_DIR/meshcore-open-$MO_VERSION/meshcore_open"
 CS_SRC="$DATA/coresplitter-src"
@@ -47,7 +50,7 @@ RNS_DIR="$HOME/.reticulum"
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # ------------------------------------------------------------------ options
-YES=0; FORCE=0; DO_RNS=1; DO_MO=1; DO_CS=1; CS_PREBUILT=""; UNINSTALL=0
+YES=0; FORCE=0; DO_RNS=1; DO_MO=1; DO_CS=1; CS_PREBUILT=""; UNINSTALL=0; DO_OBS=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --yes|-y) YES=1; shift ;;
@@ -56,8 +59,9 @@ while [ $# -gt 0 ]; do
     --no-meshcore-open) DO_MO=0; shift ;;
     --no-coresplitter) DO_CS=0; shift ;;
     --coresplitter-bin) CS_PREBUILT="${2:?--coresplitter-bin needs a file}"; shift 2 ;;
+    --with-observer) DO_OBS=1; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
-    -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -105,8 +109,8 @@ step "0. Prerequisites"
 declare -A PKG=( [curl]=curl [unzip]=unzip [git]=git [python3]=python3 [sha256sum]=coreutils [ss]=iproute2 [fuser]=psmisc )
 MISSING=()
 for c in curl unzip python3 sha256sum ss fuser; do command -v "$c" >/dev/null || MISSING+=("${PKG[$c]}"); done
-if [ "$DO_CS" = 1 ] && [ -z "$CS_PREBUILT" ]; then command -v git >/dev/null || MISSING+=(git); fi
-if [ "$DO_RNS" = 1 ] && command -v python3 >/dev/null && ! python3 -c 'import ensurepip, venv' 2>/dev/null; then MISSING+=(python3-venv); fi
+if { [ "$DO_CS" = 1 ] && [ -z "$CS_PREBUILT" ]; } || [ "$DO_OBS" = 1 ]; then command -v git >/dev/null || MISSING+=(git); fi
+if { [ "$DO_RNS" = 1 ] || [ "$DO_OBS" = 1 ]; } && command -v python3 >/dev/null && ! python3 -c 'import ensurepip, venv' 2>/dev/null; then MISSING+=(python3-venv); fi
 if [ "${#MISSING[@]}" -gt 0 ]; then
   warn "missing packages: ${MISSING[*]}"
   if command -v apt-get >/dev/null && ask "Install them with 'sudo apt-get install ${MISSING[*]}'?"; then
@@ -253,8 +257,8 @@ if [ "$DO_CS" = 1 ]; then
     install -m 755 "$CS_PREBUILT" "$CS_BIN"
     "$CS_BIN" --help >/dev/null 2>&1 || die "This binary does not run here (older glibc?). Run again without --coresplitter-bin to build it."
     ok "binary copied and tested: $CS_BIN"
-  elif [ -x "$CS_BIN" ] && [ "$FORCE" = 0 ]; then
-    ok "already installed: $CS_BIN"
+  elif [ -x "$CS_BIN" ] && [ "$FORCE" = 0 ] && [ "$(cat "$CS_BIN.commit" 2>/dev/null)" = "$CS_COMMIT" ]; then
+    ok "already installed: $CS_BIN (commit ${CS_COMMIT:0:7})"
   else
     CARGO=""
     for c in cargo "$HOME/.cargo/bin/cargo"; do
@@ -281,6 +285,7 @@ if [ "$DO_CS" = 1 ]; then
     info "building (1-2 min, ~500 MB of temporary files)…"
     ( cd "$CS_SRC" && "$CARGO" build --release --locked --quiet )
     install -m 755 "$CS_SRC/target/release/coresplitter" "$CS_BIN"
+    echo "$CS_COMMIT" > "$CS_BIN.commit"   # a later pin change triggers a rebuild
     ( cd "$CS_SRC" && "$CARGO" clean --quiet ) || true
     ok "built: $CS_BIN"
   fi
@@ -296,6 +301,7 @@ cat > "$CONF_DIR/install.conf" <<EOF
 RETICORE_VENV="$VENV"
 RETICORE_MESHCORE_OPEN="$MO_BIN"
 RETICORE_CORESPLITTER="$CS_BIN"
+RETICORE_OBSERVER_VENV="$OBS_VENV"
 EOF
 chmod 600 "$CONF_DIR/install.conf"
 
@@ -332,6 +338,46 @@ command -v update-desktop-database >/dev/null && update-desktop-database -q "$DE
 ok "'reticore' command and 'Reticore · …' menu entries installed"
 case ":$PATH:" in *":$BIN_DIR:"*) ;; *) warn "$BIN_DIR is not in your PATH: add  export PATH=\"\$HOME/.local/bin:\$PATH\"  to ~/.bashrc or ~/.zshrc." ;; esac
 
+# ------------------------------------------------------------------ 5. Beacon observer (optional)
+if [ "$DO_OBS" = 1 ]; then
+  step "5. Beacon observer (meshcore-packet-capture, passive)"
+  [ -f "$SRC/requirements-observer.txt" ] || die "Incomplete Reticore folder: requirements-observer.txt is missing."
+  OPY="${PY:-}"
+  if [ -z "$OPY" ]; then
+    for c in python3.14 python3.13 python3.12 python3.11 python3; do
+      command -v "$c" >/dev/null || continue
+      v="$("$c" -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+      if version_ge "$v" 3.11; then OPY="$(command -v "$c")"; break; fi
+    done
+  fi
+  [ -n "$OPY" ] || die "Python >= 3.11 is needed for the observer."
+  if [ "$FORCE" = 1 ] || ! "$OBS_VENV/bin/python" -c 'import sys' 2>/dev/null; then
+    rm -rf "$OBS_VENV"; mkdir -p "$DATA"; "$OPY" -m venv "$OBS_VENV" || die "Could not create $OBS_VENV."
+  fi
+  info "installing pinned versions (observer at upstream commit d797e43 = v2.2.1)…"
+  "$OBS_VENV/bin/python" -m pip install --quiet --disable-pip-version-check --require-virtualenv -r "$SRC/requirements-observer.txt"
+  "$OBS_VENV/bin/python" -I -c 'import meshcore_packet_capture' || die "The observer did not install correctly."
+  ok "observer installed in $OBS_VENV"
+  mkdir -p "$CONF_DIR"
+  if [ ! -f "$CONF_DIR/observer.conf" ]; then
+    cat > "$CONF_DIR/observer.conf" <<'OBSEOF'
+# Beacon observer settings, read by 'reticore … --observe'. Fill in once.
+# The observer is passive (no adverts, no neighbour queries) and signs its broker token ON the radio.
+OBS_IATA=""                    # 3-letter area code shown in Beacon, e.g. RNS for Rennes
+OBS_BROKER_HOST="127.0.0.1"    # your Beacon MQTT broker (keep it private: loopback, SSH tunnel or WireGuard)
+OBS_BROKER_PORT=8883
+OBS_TRANSPORT="websockets"     # websockets or tcp
+OBS_WEBSOCKET_PATH="/"
+OBS_TLS=false                  # true when the broker is reached over the network with TLS
+OBS_AUDIENCE=""                # JWT audience expected by the broker (its AUTH_EXPECTED_AUDIENCE)
+OBSEOF
+    chmod 600 "$CONF_DIR/observer.conf"
+    warn "edit $CONF_DIR/observer.conf (OBS_IATA, OBS_AUDIENCE, broker) before using --observe"
+  else
+    ok "existing $CONF_DIR/observer.conf kept"
+  fi
+fi
+
 step "Done — Reticore $RETICORE_VERSION"
 cat <<EOF
     Plug in the companion (MeshCore companion USB firmware, EU/UK Narrow preset), then:
@@ -341,5 +387,7 @@ cat <<EOF
       reticore all         both at the same time, on one radio
       reticore status      what is running, which radio
       reticore stop        stop everything
+      reticore all --name c2 --port DEV --port-meshcore 5010 --port-reticulum 5011
+                           a second radio on the same computer
       reticore --help      all options
 EOF
