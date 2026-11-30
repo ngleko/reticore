@@ -4,6 +4,22 @@ All notable changes to Reticore are documented here. Format: [Keep a Changelog](
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-30
+
+### Added
+- Service mode for always-on nodes (Raspberry Pi): `reticore service install --port DEV [--observe]`
+  runs coresplitter, rnsd, lxmd and the observer as systemd services under a dedicated user. An
+  existing `rnsd.service` is adopted (user, virtual environment and config kept; only drop-ins are
+  added). The coresplitter unit sets the radio clock first, listens on 127.0.0.1 only and uses the
+  same hardening as a typical rnsd unit. `--dry-run DIR` writes everything under DIR for review;
+  `reticore service uninstall` removes it.
+- `reticore start | restart | logs [COMPONENT]`; `status` and `stop` include the services.
+- Running `reticore all|mesh|reticulum` on the radio used by the services is refused.
+
+### Fixed
+- lxmd stopped at every start on an empty ratchet file (and exited with status 0, so it was never
+  restarted): `service install` removes empty ratchet files and the lxmd drop-in restarts it always.
+
 ## [0.2.0] - 2026-11-30
 
 ### Added

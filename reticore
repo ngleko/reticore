@@ -10,6 +10,11 @@
 #   splitter    coresplitter only, in the foreground (for apps you start yourself)
 #   status      what is running (every instance), which radio, current Reticulum settings
 #   stop        stop everything reticore started (every instance, or only --name NAME)
+#   start, restart, logs [COMPONENT]
+#               drive the services installed by 'reticore service install' (Raspberry Pi, servers)
+#   service install --port DEV [--observe] | service uninstall
+#               run coresplitter, rnsd, lxmd (and the observer) as systemd services; adopts an
+#               existing rnsd/lxmd installation (its user, venv and config are kept). Uses sudo.
 #
 # Options:
 #   --port DEV            radio serial port, e.g. /dev/serial/by-path/… (required when several
@@ -30,7 +35,7 @@
 # reticore started, rnsd included, so that no transmission stays queued. Logs: ~/.local/state/reticore/
 set -uo pipefail
 umask 077
-RETICORE_VERSION="0.2.0"
+RETICORE_VERSION="0.3.0"
 
 # ------------------------------------------------------------------ configuration
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/reticore"
@@ -57,12 +62,14 @@ info() { printf '%s[%s]%s %s\n' "$B" "$TAG" "$N" "$*"; }
 ok()   { printf '%s[%s] ✔ %s%s\n' "$G" "$TAG" "$*" "$N"; }
 warn() { printf '%s[%s] ⚠ %s%s\n' "$Y" "$TAG" "$*" "$N" >&2; }
 die()  { printf '%s[%s] ✘ %s%s\n' "$R" "$TAG" "$*" "$N" >&2; exit 1; }
-usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; }
 
 # ------------------------------------------------------------------ arguments
+ORIG_ARGS=("$@")
 MODE="${1:-}"; [ $# -gt 0 ] && shift
+SUBMODE=""; if [ "$MODE" = service ] || [ "$MODE" = logs ]; then SUBMODE="${1:-}"; [ $# -gt 0 ] && shift; fi
 PORT=""; HEADLESS=0; NAME=""; OBSERVE=0; RNS_DIR_OPT=""
-PORT_APP=""; PORT_RNS=""; PORT_OBS=""
+PORT_APP=""; PORT_RNS=""; PORT_OBS=""; SVC_USER_OPT=""; SVC_VENV_OPT=""; SVC_LXMD_OPT=""; SVC_DRYRUN=""
 num() { [[ "$2" =~ ^[0-9]+$ ]] && [ "$2" -ge 1024 ] && [ "$2" -le 65535 ] || die "$1 needs a port number between 1024 and 65535 (got '$2')."; }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -75,6 +82,10 @@ while [ $# -gt 0 ]; do
     --port-observer) num "$1" "${2:-}"; PORT_OBS="$2"; OBSERVE=1; shift 2 ;;
     --observe) OBSERVE=1; shift ;;
     --rns-config) RNS_DIR_OPT="${2:?--rns-config needs a directory}"; shift 2 ;;
+    --service-user) SVC_USER_OPT="${2:?}"; shift 2 ;;
+    --service-venv) SVC_VENV_OPT="${2:?}"; shift 2 ;;
+    --lxmd-config) SVC_LXMD_OPT="${2:?}"; shift 2 ;;
+    --dry-run) SVC_DRYRUN="${2:?--dry-run needs an empty test directory}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown argument: $1 (reticore --help)" ;;
   esac
@@ -114,7 +125,7 @@ PORT_APP="${PORT_APP:-5000}"; PORT_RNS="${PORT_RNS:-5001}"; PORT_OBS="${PORT_OBS
 if [ "$OBSERVE" = 1 ]; then
   [ "$PORT_OBS" != "$PORT_APP" ] && [ "$PORT_OBS" != "$PORT_RNS" ] || die "--port-observer must differ from the other two ports."
 fi
-mkdir -p "$STATE"; chmod 700 "$STATE_ROOT" "$STATE"
+[ "$(id -u)" = 0 ] || { mkdir -p "$STATE"; chmod 700 "$STATE_ROOT" "$STATE"; }
 
 # All instances known on this computer: "" (default) and every named state directory.
 instances() { echo ""; local d; for d in "$STATE_ROOT"/*/; do [ -f "$d/instance.env" ] && basename "$d"; done; }
@@ -286,6 +297,11 @@ pick_radio() {
   if fuser "$PORT" >/dev/null 2>&1; then
     die "$PORT is already used by another program (see: fuser -v $PORT; reticore status). Close it, or run: reticore stop."
   fi
+  if service_mode && systemctl is-active --quiet reticore-coresplitter.service 2>/dev/null; then
+    svc_load
+    [ "$(readlink -f "$PORT")" = "$(readlink -f "$SVC_RADIO")" ] \
+      && die "$PORT is used by the reticore services (reticore status). Stop them first: reticore stop"
+  fi
   info "radio: $PORT"
 }
 
@@ -451,6 +467,25 @@ start_observer() {
   alive observer && die "the observer is already running for this instance. Run: reticore stop${NAME:+ --name $NAME}"
   local toml="$STATE/observer.toml"
   mkdir -p "$STATE/observer-data"
+  write_observer_toml "$toml" "$PORT_OBS" "$STATE/observer-data"
+  chmod 600 "$toml"
+  start_bg observer bash -c '
+    trap "kill \$c 2>/dev/null; exit 0" TERM INT
+    while :; do
+      "$1" -I -m meshcore_packet_capture --config "$2" & c=$!; wait $c
+      echo "[reticore] observer exited ($?): restarting in 10 s"
+      sleep 10 & c=$!; wait $c
+    done' _ "$OBS_VENV/bin/python" "$toml"
+  for _ in $(seq 1 40); do
+    alive observer || { tail -n 15 "$STATE/observer.log" >&2; die "the observer exited (log above)."; }
+    grep -q "Connected to MQTT broker" "$STATE/observer.log" 2>/dev/null && { ok "observer connected to the Beacon broker $OBS_BROKER_HOST:${OBS_BROKER_PORT:-8883} (IATA $OBS_IATA)"; return; }
+    sleep 0.5
+  done
+  warn "the observer is not connected to the broker yet (it keeps retrying): see $STATE/observer.log"
+}
+
+write_observer_toml() {  # write_observer_toml FILE PORT DATADIR
+  local toml="$1" PORT_OBS="$2" datadir="$3"
   cat > "$toml" <<EOF
 # Written by reticore $RETICORE_VERSION from $OBS_CONF — do not edit, edit observer.conf instead.
 [general]
@@ -466,7 +501,7 @@ connection_type = "tcp"
 tcp_host = "$SPLITTER_HOST"
 tcp_port = $PORT_OBS
 advert_interval_hours = 0          # passive: never sends adverts
-data_dir = "$STATE/observer-data"
+data_dir = "$datadir"
 binary_interface_enabled = false
 
 [[broker]]
@@ -489,20 +524,6 @@ method = "token"                   # token signed ON the radio
 audience = "$OBS_AUDIENCE"
 token_ttl = 3600
 EOF
-  chmod 600 "$toml"
-  start_bg observer bash -c '
-    trap "kill \$c 2>/dev/null; exit 0" TERM INT
-    while :; do
-      "$1" -I -m meshcore_packet_capture --config "$2" & c=$!; wait $c
-      echo "[reticore] observer exited ($?): restarting in 10 s"
-      sleep 10 & c=$!; wait $c
-    done' _ "$OBS_VENV/bin/python" "$toml"
-  for _ in $(seq 1 40); do
-    alive observer || { tail -n 15 "$STATE/observer.log" >&2; die "the observer exited (log above)."; }
-    grep -q "Connected to MQTT broker" "$STATE/observer.log" 2>/dev/null && { ok "observer connected to the Beacon broker $OBS_BROKER_HOST:${OBS_BROKER_PORT:-8883} (IATA $OBS_IATA)"; return; }
-    sleep 0.5
-  done
-  warn "the observer is not connected to the broker yet (it keeps retrying): see $STATE/observer.log"
 }
 
 run_nomadnet() {
@@ -536,7 +557,10 @@ status_instance() {  # status_instance NAME
   set_instance "$1"; load_ports "$1"
   local any=0 n
   for n in coresplitter meshcore-open rnsd nomadnet observer; do alive "$n" && any=1; done
-  [ -z "$1" ] || [ "$any" = 1 ] || { info "instance $1: stopped"; return; }
+  if [ "$any" = 0 ]; then
+    [ -n "$1" ] && { info "instance $1: stopped"; return; }
+    service_mode && return   # on a service node, an idle terminal instance is just noise
+  fi
   echo "${B}Instance ${1:-default}${N}  (Reticulum config: $RNS_DIR)"
   for n in coresplitter meshcore-open rnsd nomadnet observer; do
     if alive "$n"; then ok "$n: running (pid $(cat "$STATE/$n.pid"))"; elif [ "$n" != observer ]; then info "$n: stopped"; fi
@@ -546,6 +570,290 @@ status_instance() {  # status_instance NAME
     local radio; radio="$(sed -n 's/^RADIO=//p' "$STATE/instance.env" 2>/dev/null)"; [ -n "$radio" ] && info "radio: $radio"
   fi
   [ -f "$RNS_CONFIG" ] && info "Reticulum: $(grep -E '^\s*(transport|port|tcp_port|duty_cycle_max_fraction|channel_name) *=' "$RNS_CONFIG" | tr -s ' ' | tr '\n' ' ')"
+}
+
+# ------------------------------------------------------------------ service mode (Raspberry Pi, servers)
+# On an always-on node, coresplitter, rnsd, lxmd and the observer run as systemd services under a
+# dedicated system user instead of in a terminal. `reticore service install` (run with sudo) adopts
+# an EXISTING rnsd/lxmd installation when there is one (its user, virtual environment, config and
+# unit files are kept; Reticore only adds drop-ins), and adds the coresplitter and observer units.
+# Afterwards `reticore status | start | stop | restart | logs` drive these services.
+SVC_CONF="/etc/reticore/service.conf"
+SVC_LIB="/usr/local/lib/reticore"
+SVC_UNITS="/etc/systemd/system"
+SVC_ORDER=(reticore-coresplitter rnsd lxmd reticore-observer)   # start order; stop is the reverse
+
+service_mode() { [ -f "$SVC_CONF" ]; }
+svc_load() {  # reads /etc/reticore/service.conf (no secrets in it)
+  # shellcheck source=/dev/null
+  . "$SVC_CONF"
+}
+svc_unit_exists() { systemctl cat "$1.service" >/dev/null 2>&1; }
+svc_enabled_units() {  # units of SVC_ORDER that this installation uses
+  local u; for u in "${SVC_ORDER[@]}"; do
+    [ "$u" = reticore-observer ] && [ "${SVC_OBSERVE:-0}" != 1 ] && continue
+    [ "$u" = lxmd ] && ! svc_unit_exists lxmd && continue
+    echo "$u"
+  done
+}
+as_root() {  # run a command as root (sudo asks for the password when needed)
+  if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi
+}
+
+svc_status() {
+  svc_load
+  echo "${B}Services (reticore service, user ${SVC_USER})${N}"
+  local u st
+  for u in $(svc_enabled_units); do
+    st="$(systemctl is-active "$u.service" 2>/dev/null)"
+    if [ "$st" = active ]; then ok "$u: active (since $(systemctl show "$u.service" -p ActiveEnterTimestamp --value | cut -d' ' -f2-3))"
+    else warn "$u: $st"; fi
+  done
+  local p; for p in $SVC_PORT_APP $SVC_PORT_RNS ${SVC_PORT_OBS:-}; do listening "$p" && info "port $p: listening"; done
+  if [ -e "$SVC_RADIO" ]; then info "radio: $SVC_RADIO"; else warn "radio $SVC_RADIO is not plugged in (coresplitter keeps retrying)"; fi
+  info "Reticulum config: $SVC_RNS_DIR/config (readable by ${SVC_USER} only)"
+}
+
+svc_ctl() {  # svc_ctl start|stop|restart
+  svc_load
+  local units; mapfile -t units < <(svc_enabled_units)
+  case "$1" in
+    stop)    local i; for (( i=${#units[@]}-1; i>=0; i-- )); do info "stopping ${units[$i]}…"; as_root systemctl stop "${units[$i]}.service"; done
+             ok "services stopped (they start again at the next boot; 'reticore start' to start them now)" ;;
+    start)   for u in "${units[@]}"; do info "starting $u…"; as_root systemctl start "$u.service"; done; ok "services started" ;;
+    restart) svc_ctl stop; svc_ctl start ;;
+  esac
+}
+
+svc_logs() {  # svc_logs [component]
+  svc_load
+  local args=() u
+  if [ -n "${1:-}" ]; then args=(-u "$1.service"); else for u in $(svc_enabled_units); do args+=(-u "$u.service"); done; fi
+  journalctl "${args[@]}" -n 50 -f
+}
+
+# Small helper run by the coresplitter unit before it opens the radio (same as sync_clock above).
+svc_write_clock_helper() {
+  cat > "$1" <<'EOF'
+# Written by reticore. Sets a MeshCore companion's clock from the system clock if it is late
+# (companions have no battery-backed clock; adverts with an old timestamp are dropped).
+import asyncio, sys, time
+from meshcore import MeshCore
+async def main(port):
+    mc = await MeshCore.create_serial(port, 115200)
+    if mc is None:
+        print("radio unreachable"); return
+    try:
+        r = await mc.commands.get_time()
+        dev = int(r.payload.get("time", 0)) if isinstance(r.payload, dict) else 0
+        if abs(int(time.time()) - dev) > 30:
+            await mc.commands.set_time(int(time.time())); print("radio clock set")
+        else:
+            print("radio clock on time")
+    finally:
+        await mc.disconnect()
+asyncio.run(main(sys.argv[1]))
+EOF
+}
+
+# reticore service install --port DEV [--observe] [--port-meshcore N] [--port-reticulum N]
+#   [--service-user USER] [--service-venv DIR] [--rns-config DIR] [--lxmd-config DIR] [--dry-run DIR]
+svc_install() {
+  [ -n "$PORT" ] || die "service install: give the radio with --port /dev/serial/by-path/… (ls /dev/serial/by-path/)."
+  [[ "$PORT" == /dev/serial/by-path/* ]] || warn "$PORT may change name after a replug: prefer /dev/serial/by-path/…"
+  local root="${SVC_DRYRUN:-}" user venv rnsdir lxdir adopt=0
+  # Adopt an existing rnsd unit: its user, its virtual environment and its config directory.
+  if svc_unit_exists rnsd; then
+    adopt=1
+    user="$(systemctl show rnsd.service -p User --value)"
+    venv="$(systemctl show rnsd.service -p ExecStart --value | sed -nE 's/.*path=([^ ;]+)\/bin\/rnsd.*/\1/p')"
+  fi
+  user="${SVC_USER_OPT:-${user:-reticulum}}"; venv="${SVC_VENV_OPT:-${venv:-/opt/rns-venv}}"
+  local home; home="$(getent passwd "$user" | cut -d: -f6)"
+  rnsdir="${RNS_DIR_OPT:-${home:-/var/lib/$user}/.reticulum}"; lxdir="${SVC_LXMD_OPT:-${home:-/var/lib/$user}/.lxmd}"
+  info "service user: $user  venv: $venv  Reticulum: $rnsdir  lxmd: $lxdir$([ "$adopt" = 1 ] && echo '  (existing rnsd unit adopted)')"
+  [ -x "$venv/bin/python3" ] || [ -n "$root" ] || die "$venv/bin/python3 not found: give the Reticulum virtual environment with --service-venv."
+  [ -x "$CS_BIN" ] || die "coresplitter is not built ($CS_BIN): run ./install.sh first (as your normal user)."
+  if [ "$OBSERVE" = 1 ]; then need_observer; fi
+  local ports="$PORT_APP,$PORT_RNS"; [ "$OBSERVE" = 1 ] && ports="$ports,$PORT_OBS"
+
+  local R="$root"   # prefix for every written path (empty = real system)
+  # System files hold no secret and must be readable by the service user and by 'reticore status'
+  # (reticore otherwise runs with umask 077). Private data keeps its own 700/600 modes below.
+  umask 022
+  mkdir -p "$R/etc/reticore" "$R$SVC_LIB" "$R$SVC_UNITS/rnsd.service.d" "$R$SVC_UNITS/lxmd.service.d"
+  chmod 755 "$R/etc/reticore" "$R$SVC_LIB" "$R$SVC_UNITS/rnsd.service.d" "$R$SVC_UNITS/lxmd.service.d"
+  install -m 755 "$CS_BIN" "$R$SVC_LIB/coresplitter"
+  svc_write_clock_helper "$R$SVC_LIB/sync_clock.py"; chmod 644 "$R$SVC_LIB/sync_clock.py"
+
+  cat > "$R$SVC_CONF" <<EOF
+# Written by reticore $RETICORE_VERSION (service install) on $(date '+%F %T'). No secrets here.
+SVC_USER=$user
+SVC_VENV=$venv
+SVC_RNS_DIR=$rnsdir
+SVC_LXMD_DIR=$lxdir
+SVC_RADIO=$PORT
+SVC_PORT_APP=$PORT_APP
+SVC_PORT_RNS=$PORT_RNS
+SVC_PORT_OBS=$([ "$OBSERVE" = 1 ] && echo "$PORT_OBS")
+SVC_OBSERVE=$OBSERVE
+EOF
+  chmod 644 "$R$SVC_CONF"
+
+  cat > "$R$SVC_UNITS/reticore-coresplitter.service" <<EOF
+# Written by reticore $RETICORE_VERSION. MeshCore companion multiplexer, loopback only.
+[Unit]
+Description=coresplitter (MeshCore radio sharing, reticore)
+After=network.target
+Before=rnsd.service
+
+[Service]
+User=$user
+Group=$user
+SupplementaryGroups=dialout
+ExecStartPre=-$venv/bin/python3 -I $SVC_LIB/sync_clock.py $PORT
+ExecStart=$SVC_LIB/coresplitter
+Environment=CORESPLITTER_SERIAL_PORT=$PORT
+Environment=CORESPLITTER_BAUD_RATE=115200
+Environment=CORESPLITTER_TCP_FRONTEND_HOST=127.0.0.1
+Environment=CORESPLITTER_TCP_FRONTEND_PORT=$ports
+Environment=CORESPLITTER_DATA_DIR=${home:-/var/lib/$user}/coresplitter
+Environment=CORESPLITTER_LOG_LEVEL=info
+UMask=0077
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=${home:-/var/lib/$user}
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+  # Drop-ins: the existing units stay untouched; only ordering and restart policy are added.
+  cat > "$R$SVC_UNITS/rnsd.service.d/reticore.conf" <<EOF
+# Written by reticore $RETICORE_VERSION. rnsd reaches the radio through coresplitter.
+# RestartSec >= 60 s: the duty-cycle counter lives in memory and restarts from zero (docs/duty-cycle.md).
+[Unit]
+Wants=reticore-coresplitter.service
+After=reticore-coresplitter.service
+
+[Service]
+RestartSec=60
+EOF
+  cat > "$R$SVC_UNITS/lxmd.service.d/reticore.conf" <<EOF
+# Written by reticore $RETICORE_VERSION. lxmd exits with status 0 on some errors: restart it anyway.
+[Unit]
+Wants=rnsd.service
+After=rnsd.service
+
+[Service]
+Restart=always
+RestartSec=30
+EOF
+  if [ "$OBSERVE" = 1 ]; then
+    local obsvenv="/opt/reticore-observer"
+    write_observer_toml "$R/etc/reticore/observer.toml" "$PORT_OBS" "${home:-/var/lib/$user}/observer"
+    chmod 644 "$R/etc/reticore/observer.toml"   # no secret: the broker token is signed on the radio
+    if [ -z "$root" ]; then   # the services cannot read home directories: own venv under /opt
+      [ -f "$DATA/requirements-observer.txt" ] || die "$DATA/requirements-observer.txt missing: run ./install.sh --with-observer again."
+      if ! "$obsvenv/bin/python3" -I -c 'import meshcore_packet_capture' 2>/dev/null; then
+        info "installing the observer in $obsvenv (pinned versions)…"
+        python3 -m venv "$obsvenv" && "$obsvenv/bin/python3" -m pip install --quiet --disable-pip-version-check -r "$DATA/requirements-observer.txt" \
+          || die "could not install the observer in $obsvenv"
+      fi
+    fi
+    cat > "$R$SVC_UNITS/reticore-observer.service" <<EOF
+# Written by reticore $RETICORE_VERSION. Passive Beacon observer (no adverts, no neighbour queries).
+[Unit]
+Description=Beacon observer (meshcore-packet-capture, reticore)
+Wants=reticore-coresplitter.service
+After=reticore-coresplitter.service
+
+[Service]
+User=$user
+Group=$user
+ExecStart=$obsvenv/bin/python3 -I -m meshcore_packet_capture --config /etc/reticore/observer.toml
+UMask=0077
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=${home:-/var/lib/$user}
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  fi
+
+  # Reticulum: the interface goes through coresplitter, with the EU duty-cycle cap.
+  local cfg="$R$rnsdir/config"
+  [ -n "$root" ] && { mkdir -p "$R$rnsdir"; [ -f "$cfg" ] || cp "${SVC_TEST_CONFIG:-$HOME/.reticulum/config}" "$cfg"; }
+  [ -f "$cfg" ] || die "$cfg not found."
+  cp -p "$cfg" "$cfg.before-reticore-$(date +%Y%m%d-%H%M%S)"
+  local py="$venv/bin/python3"; [ -x "$py" ] || py="$PY"
+  "$py" - "$cfg" "$PORT_RNS" "$DUTY_SHARED" <<'EOF' || die "Could not update $cfg."
+import sys
+from RNS.vendor.configobj import ConfigObj
+path, port, cap = sys.argv[1:4]
+c = ConfigObj(path, encoding="utf-8")
+s = c.setdefault("interfaces", {}).setdefault("Smart MeshCore Interface", {})
+s.setdefault("type", "SmartMeshCoreInterface")
+for k, v in {"interface_enabled": "yes", "transport": "tcp", "host": "127.0.0.1", "tcp_port": port,
+             "duty_cycle_enabled": "yes", "duty_cycle_window": "3600", "duty_cycle_max_fraction": cap,
+             "duty_cycle_max_fraction_zero_hop": cap, "duty_cycle_exempt_handshake": "no",
+             "duty_cycle_estimate_bitrate": "250"}.items():
+    s[k] = v
+c.write()
+EOF
+  ok "Reticulum: interface through coresplitter 127.0.0.1:$PORT_RNS, duty cycle $DUTY_SHARED/hour (backup next to $rnsdir/config)"
+
+  # lxmd: an empty ratchet file stops it at every start (seen on 2026-11-30): remove empty ones,
+  # lxmd recreates them. Keep accepted propagated messages small for LoRa (docs/duty-cycle.md).
+  if [ -d "$R$lxdir" ]; then
+    find "$R$lxdir" "$R$rnsdir" -name '*.ratchets' -size 0 -print -delete 2>/dev/null | sed 's/^/    removed empty ratchet file: /'
+    if [ -f "$R$lxdir/config" ]; then
+      cp -p "$R$lxdir/config" "$R$lxdir/config.before-reticore-$(date +%Y%m%d-%H%M%S)"
+      "$py" - "$R$lxdir/config" <<'EOF'
+import sys
+from RNS.vendor.configobj import ConfigObj
+c = ConfigObj(sys.argv[1], encoding="utf-8")
+p = c.setdefault("propagation", {})
+if int(p.get("propagation_message_max_accepted_size", 256)) > 16:
+    p["propagation_message_max_accepted_size"] = "16"
+    c.write(); print("    lxmd: propagation_message_max_accepted_size set to 16 KB (LoRa)")
+EOF
+    fi
+  fi
+  mkdir -p "$R${home:-/var/lib/$user}/coresplitter"; chmod 700 "$R${home:-/var/lib/$user}/coresplitter"
+  [ -z "$root" ] && chown -R "$user:$user" "$rnsdir" "$lxdir" "${home:-/var/lib/$user}/coresplitter" 2>/dev/null
+
+  if [ -n "$root" ]; then
+    ok "dry run: files written under $root (nothing installed)"; return
+  fi
+  systemctl daemon-reload
+  systemctl enable reticore-coresplitter.service >/dev/null
+  [ "$OBSERVE" = 1 ] && systemctl enable reticore-observer.service >/dev/null
+  SVC_OBSERVE="$OBSERVE"
+  svc_ctl restart
+  ok "service mode installed: 'reticore status' to check, 'reticore logs' to follow"
+}
+
+svc_uninstall() {
+  svc_load
+  svc_ctl stop || true
+  systemctl disable reticore-coresplitter.service reticore-observer.service >/dev/null 2>&1 || true
+  rm -f "$SVC_UNITS/reticore-coresplitter.service" "$SVC_UNITS/reticore-observer.service" \
+        "$SVC_UNITS/rnsd.service.d/reticore.conf" "$SVC_UNITS/lxmd.service.d/reticore.conf" "$SVC_CONF"
+  rmdir "$SVC_UNITS/rnsd.service.d" "$SVC_UNITS/lxmd.service.d" 2>/dev/null || true
+  rm -rf "$SVC_LIB" /etc/reticore/observer.toml
+  systemctl daemon-reload
+  ok "service mode removed. The Reticulum/lxmd configs were kept; backups: $SVC_RNS_DIR/config.before-reticore-*"
+  info "rnsd and lxmd units were not touched; start them again with: sudo systemctl start rnsd lxmd"
 }
 
 # ------------------------------------------------------------------ modes
@@ -596,6 +904,7 @@ case "$MODE" in
 
   status)
     echo "Reticore $RETICORE_VERSION"
+    service_mode && svc_status
     mapfile -t list < <(instances)
     for i in "${list[@]}"; do status_instance "$i"; done
     for i in "${list[@]}"; do set_instance "$i"; r="$(foreign_rnsd)"; [ -n "$r" ] && warn "rnsd started outside reticore on ${RNS_DIR}: pid $(echo $r)"; done
@@ -606,6 +915,10 @@ case "$MODE" in
     if [ -z "$radios" ]; then info "no radio plugged in"; else
       for d in $radios; do
         who="$(fuser "$d" 2>/dev/null | xargs -r ps -o comm= -p 2>/dev/null | sort -u | tr '\n' ' ')"
+        # a radio held by the reticore services (another user) is invisible to fuser: say so
+        if [ -z "$who" ] && service_mode && systemctl is-active --quiet reticore-coresplitter.service 2>/dev/null; then
+          svc_load; [ "$(readlink -f "$SVC_RADIO")" = "$d" ] && who="reticore-coresplitter (service)"
+        fi
         bp="$(for l in /dev/serial/by-path/*; do [ "$(readlink -f "$l")" = "$d" ] && [[ "$l" != *usbv2* ]] && echo "$l"; done | head -1)"
         info "radio $d${bp:+ ($bp)}: ${who:-free}"
       done
@@ -613,6 +926,7 @@ case "$MODE" in
     ;;
 
   stop)
+    service_mode && [ -z "$NAME" ] && svc_ctl stop
     if [ -n "$NAME" ]; then list=("$NAME"); else mapfile -t list < <(instances); fi
     allports=()
     for i in "${list[@]}"; do load_ports "$i"; allports+=($I_APP $I_RNS $I_OBS); stop_instance "$i"; done
@@ -627,6 +941,35 @@ case "$MODE" in
     for i in "${list[@]}"; do set_instance "$i"; r="$(foreign_rnsd)"; [ -n "$r" ] && warn "an rnsd started outside reticore is still running on $RNS_DIR (pid $(echo $r)): not touching it."; done
     TAG="reticore"
     ok "nothing started by reticore is running${NAME:+ for instance $NAME}."
+    ;;
+
+  start|restart)
+    service_mode || die "'reticore $MODE' drives the services of 'reticore service install' (Raspberry Pi). On a PC: reticore all | mesh | reticulum."
+    svc_ctl "$MODE"
+    ;;
+
+  logs)
+    if service_mode; then svc_logs "$SUBMODE"
+    else
+      f="$STATE/${SUBMODE:-rnsd}.log"; [ -f "$f" ] || die "no log $f (components: coresplitter, rnsd, meshcore-open, observer)"
+      tail -n 50 -f "$f"
+    fi
+    ;;
+
+  service)
+    case "$SUBMODE" in
+      install|uninstall)
+        if [ "$(id -u)" != 0 ] && [ -z "$SVC_DRYRUN" ]; then
+          info "this changes system services: sudo asks for your password."
+          # keep the caller's HOME so that install.conf and the built coresplitter are found
+          exec sudo env HOME="$HOME" XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}" XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}" \
+               "$(readlink -f "$0")" "${ORIG_ARGS[@]}"
+        fi
+        if [ "$SUBMODE" = install ]; then svc_install
+        else service_mode || die "service mode is not installed."; svc_uninstall; fi ;;
+      status|"") service_mode || die "service mode is not installed (reticore service install --port DEV)."; svc_status ;;
+      *) die "reticore service install | uninstall | status" ;;
+    esac
     ;;
 
   --version|version) echo "reticore $RETICORE_VERSION" ;;
