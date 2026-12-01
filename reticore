@@ -35,7 +35,7 @@
 # reticore started, rnsd included, so that no transmission stays queued. Logs: ~/.local/state/reticore/
 set -uo pipefail
 umask 077
-RETICORE_VERSION="0.3.0"
+RETICORE_VERSION="0.3.1"
 
 # ------------------------------------------------------------------ configuration
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/reticore"
@@ -461,7 +461,8 @@ wait_interface_online() {  # best effort: report when the Smart interface talks 
 # Passive Beacon observer (meshcore-packet-capture) on the coresplitter observer port. It never
 # sends adverts nor neighbour queries, and signs its broker token ON the radio (the private key
 # never leaves it). It gives up when the radio disappears for a while, so it runs in a loop that
-# restarts it after 10 s.
+# restarts it after 10 s. It can also stay alive but deaf (see write_observer_runner), so it is
+# started through a watchdog that stops it when its link to coresplitter is gone.
 start_observer() {
   [ "$OBSERVE" = 1 ] || return 0
   alive observer && die "the observer is already running for this instance. Run: reticore stop${NAME:+ --name $NAME}"
@@ -469,19 +470,59 @@ start_observer() {
   mkdir -p "$STATE/observer-data"
   write_observer_toml "$toml" "$PORT_OBS" "$STATE/observer-data"
   chmod 600 "$toml"
+  write_observer_runner "$STATE/observer-run"
   start_bg observer bash -c '
     trap "kill \$c 2>/dev/null; exit 0" TERM INT
     while :; do
-      "$1" -I -m meshcore_packet_capture --config "$2" & c=$!; wait $c
+      "$1" "$2" "$3" "$4" "$5" & c=$!; wait $c
       echo "[reticore] observer exited ($?): restarting in 10 s"
       sleep 10 & c=$!; wait $c
-    done' _ "$OBS_VENV/bin/python" "$toml"
+    done' _ "$STATE/observer-run" "$OBS_VENV/bin/python" "$toml" "$SPLITTER_HOST" "$PORT_OBS"
   for _ in $(seq 1 40); do
     alive observer || { tail -n 15 "$STATE/observer.log" >&2; die "the observer exited (log above)."; }
     grep -q "Connected to MQTT broker" "$STATE/observer.log" 2>/dev/null && { ok "observer connected to the Beacon broker $OBS_BROKER_HOST:${OBS_BROKER_PORT:-8883} (IATA $OBS_IATA)"; return; }
     sleep 0.5
   done
   warn "the observer is not connected to the broker yet (it keeps retrying): see $STATE/observer.log"
+}
+
+# Watchdog around the observer. With a TCP connection, meshcore-packet-capture leaves reconnection
+# to the meshcore library and skips its own health check meanwhile; when coresplitter went away
+# (30/11, 'reticore stop' at 22:01), it stayed alive without a link and without logging anything
+# for 2 h 46, until its broker token expired. The runner checks every 30 s that the observer holds
+# an established TCP connection to its coresplitter port (that port is used by the observer only)
+# and stops it after RETICORE_OBS_GRACE seconds without one (default 180); the caller restarts it
+# (the loop of start_observer, or systemd with Restart=always). Exit status 75 = stopped by the
+# watchdog. Without 'ss' (iproute2) the observer runs unwatched, with a warning.
+write_observer_runner() {  # write_observer_runner FILE
+  cat > "$1" <<'RUNNER'
+#!/usr/bin/env bash
+# Written by reticore. Usage: observer-run PYTHON TOML HOST PORT
+py="$1" toml="$2" host="$3" port="$4"
+grace="${RETICORE_OBS_GRACE:-180}" step="${RETICORE_OBS_STEP:-30}"
+"$py" -I -m meshcore_packet_capture --config "$toml" & c=$!
+trap 'kill "$c" 2>/dev/null; wait "$c"; exit 0' TERM INT
+if ! command -v ss >/dev/null 2>&1; then
+  echo "[reticore] observer watchdog: 'ss' (iproute2) not found, running unwatched"
+  wait "$c"; exit $?
+fi
+lost=0
+while kill -0 "$c" 2>/dev/null; do
+  sleep "$step" & wait $!
+  kill -0 "$c" 2>/dev/null || break
+  if [ -n "$(ss -Htn state established dst "$host:$port" 2>/dev/null)" ]; then
+    lost=0
+  else
+    lost=$((lost + step))
+    if [ "$lost" -ge "$grace" ]; then
+      echo "[reticore] observer watchdog: no link to coresplitter $host:$port for $lost s, stopping the observer"
+      kill "$c" 2>/dev/null; wait "$c"; exit 75
+    fi
+  fi
+done
+wait "$c"
+RUNNER
+  chmod 755 "$1"
 }
 
 write_observer_toml() {  # write_observer_toml FILE PORT DATADIR
@@ -765,6 +806,8 @@ EOF
           || die "could not install the observer in $obsvenv"
       fi
     fi
+    mkdir -p "$R$obsvenv/bin"
+    write_observer_runner "$R$obsvenv/bin/reticore-observer-run"   # the watchdog (see start_observer)
     cat > "$R$SVC_UNITS/reticore-observer.service" <<EOF
 # Written by reticore $RETICORE_VERSION. Passive Beacon observer (no adverts, no neighbour queries).
 [Unit]
@@ -775,7 +818,7 @@ After=reticore-coresplitter.service
 [Service]
 User=$user
 Group=$user
-ExecStart=$obsvenv/bin/python3 -I -m meshcore_packet_capture --config /etc/reticore/observer.toml
+ExecStart=$obsvenv/bin/reticore-observer-run $obsvenv/bin/python3 /etc/reticore/observer.toml $SPLITTER_HOST $PORT_OBS
 UMask=0077
 Restart=always
 RestartSec=10

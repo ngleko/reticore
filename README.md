@@ -41,7 +41,7 @@ together reliably:
 
 ## Status
 
-Reticore 0.3.0 was tested on Kali Linux (x86-64) with Heltec V3 radios running the MeshCore
+Reticore 0.3.1 was tested on Kali Linux (x86-64) with Heltec V3 radios running the MeshCore
 companion USB firmware 1.18.0, EU/UK Narrow preset (869.618 MHz, SF8, BW 62.5 kHz, CR 4/8).
 
 | Feature | Status |
@@ -51,7 +51,7 @@ companion USB firmware 1.18.0, EU/UK Narrow preset (869.618 MHz, SF8, BW 62.5 kH
 | `reticore all`: both stacks on one radio | Validated end to end between two radios: at the same time, a MeshCore direct message was acknowledged in 4 s and an LXMF message was delivered in 19 s (reply in 10 s) |
 | ETSI duty-cycle proof (85-min load test against the firmware airtime counter) | Validated: 6.33 % of the hour on air, under the 10 % limit |
 | Two radios on one computer (`--name`, `--port-meshcore`, `--port-reticulum`) | Validated: two instances side by side, LXMF delivered in 17 s between them (reply in 8.5 s) |
-| `--observe`: passive Beacon observer on the same radio | Validated with Beacon 2.2.0; restarted automatically 10 s after a crash |
+| `--observe`: passive Beacon observer on the same radio | Validated with Beacon 2.2.0; restarted automatically 10 s after a crash, or after 3 min without a link to coresplitter (watchdog, 0.3.1) |
 | Raspberry Pi service mode (`reticore service install`, arm64, Debian 13) | Validated on a Pi 4: relay and store-and-forward over radio, full restart in 15 s after a reboot |
 
 ## Requirements
@@ -299,9 +299,10 @@ Details: [docs/security.md](docs/security.md).
 | `No permission on /dev/ttyUSB0` | Not in `dialout` → `sudo usermod -aG dialout $USER`, then log out and in |
 | The radio disappears a few seconds after plugging it in | ModemManager probes new serial ports → `sudo systemctl stop ModemManager` |
 | meshcore-open: TCP connection refused | coresplitter not running or still reading the radio → look at `reticore status` |
-| Unreadable messages from "Reticulum" contacts in meshcore-open | Normal: these are encrypted Reticulum fragments carried in MeshCore messages. Do not answer them. |
+| Unreadable messages (`Q11P…`, `R…`, `P…`) from the other radio or in the Reticulum channel, in meshcore-open | Normal: frames of the Reticulum interface (completion queries, fragments, peer discovery), shared by coresplitter with every app. Nothing readable is in them. Do not answer; deleting them is harmless. A filter is planned: [docs/hide-rns-frames.md](docs/hide-rns-frames.md). |
 | `Port 5000 is already taken (another reticore instance?…)` | Another instance or program uses the port → `reticore status`; give the second radio `--name` and other ports |
 | `A coresplitter left over from an interrupted reticore holds ports …` | `reticore stop` removes it |
+| `observer watchdog: no link to coresplitter` in `observer.log` | coresplitter was stopped or restarted: the observer is restarted automatically; if it repeats, check `reticore status` |
 | The observer is not connected to the broker | Check `observer.conf` (`OBS_AUDIENCE` must match the broker) and `~/.local/state/reticore/NAME/observer.log` |
 | Sending pauses after a large transfer | The duty-cycle budget is used up; it frees itself within the hour. This is intended. |
 
@@ -316,7 +317,7 @@ yourself only if you are sure.
 
 ## Roadmap: the complete architecture
 
-Reticore 0.3.0 covers the **user terminal**, the supervision observer and the **core node** (service mode). The goal is a complete, working off-grid network;
+Reticore 0.3.1 covers the **user terminal**, the supervision observer and the **core node** (service mode). The goal is a complete, working off-grid network;
 each part is added to Reticore once it is validated on hardware.
 
 | Component | What it does | Status |
@@ -326,6 +327,7 @@ each part is added to Reticore once it is validated on hardware.
 | Supervision | Observer: `--observe` (available, 0.2.0). Server side: at least two MeshCore observers (raw RX log, never on a production repeater) → private MQTT broker (TLS, token authentication per observer) → [Beacon](https://github.com/MeshCore-Beacon/beacon-server) (map, routes, metadata an outside observer can see), reachable only through WireGuard | Planned |
 | Portable kits | Pi Zero 2 W + companion + battery, local Wi-Fi so a phone can use the MeshCore app and Sideband | Planned |
 | Internet gateway | rnsd Backbone interface inside WireGuard (+ Rosenpass), default-deny firewall, on/off switch | Planned (optional) |
+| Hide Reticulum frames from MeshCore apps | coresplitter shows `Q…`/`R…`/`P…` frames to meshcore-open; filter them per port, `rnsd` still gets everything ([design note](docs/hide-rns-frames.md)) | Planned (0.4.0) |
 | Single-window client | [mesh-client](https://github.com/Colorado-Mesh/mesh-client): MeshCore and LXMF in one app | To evaluate |
 
 Also planned: an upstream duty-cycle limiter driven by the firmware's real airtime counter (`tx_air_secs`).

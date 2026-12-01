@@ -4,6 +4,24 @@ All notable changes to Reticore are documented here. Format: [Keep a Changelog](
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-01
+
+### Fixed
+- The observer could stay alive but deaf: over TCP, meshcore-packet-capture leaves reconnection to
+  the meshcore library and skips its own health check meanwhile, so when coresplitter stopped it
+  logged nothing and published nothing until its broker token expired (2 h 46 on 30/11). It now
+  runs under a watchdog (`observer-run`, also installed as
+  `/opt/reticore-observer/bin/reticore-observer-run` in service mode) that checks every 30 s for an
+  established connection to the observer's coresplitter port and stops the observer after 180 s
+  without one (`RETICORE_OBS_GRACE`); the restart loop, or systemd, starts it again. Needs `ss`
+  (iproute2); without it the observer runs unwatched, with a warning in its log.
+
+### Documentation
+- `docs/hide-rns-frames.md`: why meshcore-open shows unreadable `Q…`/`R…`/`P…` messages
+  (Reticulum interface frames shared by coresplitter with every app) and the design of a
+  per-port filter in coresplitter, with its tests. Not implemented yet (planned for 0.4.0).
+- README: troubleshooting entry and roadmap line for this filter.
+
 ## [0.3.0] - 2026-11-30
 
 ### Added
