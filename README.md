@@ -68,7 +68,7 @@ companion USB firmware 1.18.0, EU/UK Narrow preset (869.618 MHz, SF8, BW 62.5 kH
 ## Install
 
 ```bash
-git clone https://github.com/<you>/reticore.git      # or: sha256sum -c reticore-0.4.2.zip.sha256
+git clone https://github.com/nlk-leo75/reticore.git      # or: sha256sum -c reticore-0.4.2.zip.sha256
 cd reticore                                          #     unzip reticore-0.4.2.zip && cd reticore-0.4.2
 ./install.sh                                         # add --channel FILE to join your private channel
 ```
