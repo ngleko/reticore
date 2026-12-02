@@ -15,6 +15,13 @@
 #   service install --port DEV [--observe] | service uninstall
 #               run coresplitter, rnsd, lxmd (and the observer) as systemd services; adopts an
 #               existing rnsd/lxmd installation (its user, venv and config are kept). Uses sudo.
+#   channel new --secret FILE [--channel-name NAME]
+#               create a private Reticulum channel: writes FILE (name + random secret, mode 600)
+#               to hand over in person to the other members
+#   channel join [--secret FILE] [--channel-name NAME] | channel leave | channel status
+#               use that private channel (or go back to the public default) in the Reticulum
+#               config of this instance (--name, --rns-config) or of the services (--service);
+#               without --secret, the secret is typed (hidden). Restart rnsd afterwards.
 #
 # Options:
 #   --port DEV            radio serial port, e.g. /dev/serial/by-path/… (required when several
@@ -25,17 +32,22 @@
 #                         ports, logs, Reticulum config (~/.reticulum-NAME) and NomadNet profile
 #   --port-meshcore N     coresplitter port for the MeshCore app (default 5000)
 #   --port-reticulum N    coresplitter port for rnsd (default 5001)
-#   --observe             also feed a Beacon supervision server: a passive packet observer on the
-#                         same radio (needs install.sh --with-observer, see observer.conf)
+#   --observe             also run a passive packet observer on the same radio, publishing what it
+#                         receives to a MeshCore MQTT broker (Beacon, CoreScope, your own
+#                         dashboard…); needs install.sh --with-observer, see observer.conf
 #   --port-observer N     coresplitter port for the observer (default: --port-reticulum + 1)
 #   --rns-config DIR      Reticulum config directory (default ~/.reticulum, ~/.reticulum-NAME)
+#   --secret FILE         channel file (reticore channel new/join); never the secret itself
+#   --channel-name NAME   channel label shown in MeshCore apps (default: from the file, or the
+#                         current one, or RNS-PRIVATE); only the secret has to match between nodes
+#   --service             channel join/leave/status on the services' config (uses sudo)
 #   -h, --help            this help        --version  print the version
 #
 # Quitting the app (meshcore-open or NomadNet) or pressing Ctrl+C stops everything this
 # reticore started, rnsd included, so that no transmission stays queued. Logs: ~/.local/state/reticore/
 set -uo pipefail
 umask 077
-RETICORE_VERSION="0.3.1"
+RETICORE_VERSION="0.4.0"
 
 # ------------------------------------------------------------------ configuration
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/reticore"
@@ -62,13 +74,13 @@ info() { printf '%s[%s]%s %s\n' "$B" "$TAG" "$N" "$*"; }
 ok()   { printf '%s[%s] ✔ %s%s\n' "$G" "$TAG" "$*" "$N"; }
 warn() { printf '%s[%s] ⚠ %s%s\n' "$Y" "$TAG" "$*" "$N" >&2; }
 die()  { printf '%s[%s] ✘ %s%s\n' "$R" "$TAG" "$*" "$N" >&2; exit 1; }
-usage() { sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,48p' "$0" | sed 's/^# \{0,1\}//'; }
 
 # ------------------------------------------------------------------ arguments
 ORIG_ARGS=("$@")
 MODE="${1:-}"; [ $# -gt 0 ] && shift
-SUBMODE=""; if [ "$MODE" = service ] || [ "$MODE" = logs ]; then SUBMODE="${1:-}"; [ $# -gt 0 ] && shift; fi
-PORT=""; HEADLESS=0; NAME=""; OBSERVE=0; RNS_DIR_OPT=""
+SUBMODE=""; if [ "$MODE" = service ] || [ "$MODE" = logs ] || [ "$MODE" = channel ]; then SUBMODE="${1:-}"; [ $# -gt 0 ] && shift; fi
+PORT=""; HEADLESS=0; NAME=""; OBSERVE=0; RNS_DIR_OPT=""; CH_FILE=""; CH_NAME=""; CH_SERVICE=0
 PORT_APP=""; PORT_RNS=""; PORT_OBS=""; SVC_USER_OPT=""; SVC_VENV_OPT=""; SVC_LXMD_OPT=""; SVC_DRYRUN=""
 num() { [[ "$2" =~ ^[0-9]+$ ]] && [ "$2" -ge 1024 ] && [ "$2" -le 65535 ] || die "$1 needs a port number between 1024 and 65535 (got '$2')."; }
 while [ $# -gt 0 ]; do
@@ -82,6 +94,9 @@ while [ $# -gt 0 ]; do
     --port-observer) num "$1" "${2:-}"; PORT_OBS="$2"; OBSERVE=1; shift 2 ;;
     --observe) OBSERVE=1; shift ;;
     --rns-config) RNS_DIR_OPT="${2:?--rns-config needs a directory}"; shift 2 ;;
+    --secret) CH_FILE="${2:?--secret needs a channel file (reticore channel new --secret FILE)}"; shift 2 ;;
+    --channel-name) CH_NAME="${2:?--channel-name needs a name}"; shift 2 ;;
+    --service) CH_SERVICE=1; shift ;;
     --service-user) SVC_USER_OPT="${2:?}"; shift 2 ;;
     --service-venv) SVC_VENV_OPT="${2:?}"; shift 2 ;;
     --lxmd-config) SVC_LXMD_OPT="${2:?}"; shift 2 ;;
@@ -293,7 +308,7 @@ pick_radio() {
     esac
   fi
   [ -e "$PORT" ] || die "$PORT does not exist."
-  [ -r "$PORT" ] && [ -w "$PORT" ] || die "No permission on $PORT: join the dialout group (sudo usermod -aG dialout $USER), then log out and back in."
+  [ -r "$PORT" ] && [ -w "$PORT" ] || die "No permission on $PORT: join the dialout group (sudo usermod -aG dialout ${USER:-$(id -un)}), then log out and back in."
   if fuser "$PORT" >/dev/null 2>&1; then
     die "$PORT is already used by another program (see: fuser -v $PORT; reticore status). Close it, or run: reticore stop."
   fi
@@ -899,6 +914,145 @@ svc_uninstall() {
   info "rnsd and lxmd units were not touched; start them again with: sudo systemctl start rnsd lxmd"
 }
 
+# ------------------------------------------------------------------ private channel
+# The Smart MeshCore Interface carries Reticulum in a MeshCore group channel. Without a secret it
+# uses a public default key: anyone can then read our node names and see that we run Reticulum
+# (docs/security.md). A private channel is a shared 16-byte secret; the channel name is only a
+# local label. The channel file holds both:
+#     name = MY-GROUP
+#     secret = 32 hexadecimal characters
+# (a file with only the 32 hex characters is accepted too). The secret is never taken from the
+# command line, where 'ps' and the shell history would show it: from the file, or typed hidden.
+# The check code (first 4 bytes of SHA-256 of the secret, the first one being the channel hash
+# shown by MeshCore apps) lets two members compare by voice that they hold the same secret.
+ch_parse() {  # ch_parse FILE -> sets CH_SECRET, CH_FILE_NAME
+  [ -f "$1" ] && [ -r "$1" ] || die "channel file not found or not readable: $1"
+  local line k v; CH_SECRET=""; CH_FILE_NAME=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%%#*}"; line="$(printf '%s' "$line" | tr -d '\r')"
+    [[ "$line" =~ ^[[:space:]]*$ ]] && continue
+    if [[ "$line" =~ ^[[:space:]]*([a-z_]+)[[:space:]]*=[[:space:]]*(.*[^[:space:]])[[:space:]]*$ ]]; then
+      k="${BASH_REMATCH[1]}"; v="${BASH_REMATCH[2]}"
+      case "$k" in name) CH_FILE_NAME="$v" ;; secret) CH_SECRET="$v" ;; esac
+    else
+      CH_SECRET="$(printf '%s' "$line" | tr -d '[:space:]')"
+    fi
+  done < "$1"
+  CH_SECRET="$(printf '%s' "$CH_SECRET" | tr 'A-F' 'a-f')"
+  [[ "$CH_SECRET" =~ ^[0-9a-f]{32}$ ]] || die "$1: no valid secret (expected 32 hexadecimal characters)."
+  [ "$(stat -c %a "$1" 2>/dev/null)" = 600 ] || [ "$(stat -c %a "$1" 2>/dev/null)" = 400 ] \
+    || warn "$1 is readable by other users: chmod 600 $1"
+}
+ch_check_code() {  # ch_check_code SECRET_HEX (read from stdin) -> "87 (check code 87ab-12cd)"
+  python3 -c 'import sys,hashlib; h=hashlib.sha256(bytes.fromhex(sys.stdin.read().strip())).hexdigest(); print(f"{h[:2]} (check code {h[:4]}-{h[4:8]})")'
+}
+ch_valid_name() { [[ "$1" =~ ^[A-Za-z0-9#._-]{1,31}$ ]] || die "channel name: letters, digits, '#', '.', '_', '-' only, 31 characters at most (got '$1')."; }
+
+# ch_edit CONFIG ACTION [NAME]   ACTION = join | leave | show ; the secret comes on fd 3 (join)
+ch_edit() {
+  local py="$PY"; [ -x "$py" ] || py=python3
+  "$py" - "$@" <<'EOF'
+import sys, os
+try:
+    from RNS.vendor.configobj import ConfigObj
+except ImportError:
+    sys.exit("RNS (Reticulum) not found in this Python: run install.sh first")
+path, action = sys.argv[1], sys.argv[2]
+name = sys.argv[3] if len(sys.argv) > 3 else ""
+c = ConfigObj(path, encoding="utf-8")
+secs = [s for s in c.get("interfaces", {}).values()
+        if isinstance(s, dict) and str(s.get("type", "")).strip() == "SmartMeshCoreInterface"]
+if not secs:
+    sys.exit(f"{path}: no SmartMeshCoreInterface in [interfaces]")
+if action == "show":
+    for s in secs:
+        sec = s.get("channel_secret")
+        print(f"{s.get('channel_name', 'RNSTunnel')}|{sec or ''}")
+    sys.exit(0)
+for s in secs:
+    if action == "join":
+        s["channel_name"] = name
+        s["channel_secret"] = os.fdopen(3).read().strip()
+    else:
+        s.pop("channel_name", None); s.pop("channel_secret", None)
+c.write()
+EOF
+}
+
+ch_target() {  # sets CH_CFG (and re-executes with sudo for --service)
+  if [ "$CH_SERVICE" = 1 ]; then
+    service_mode || die "--service: service mode is not installed on this computer."
+    svc_load; CH_CFG="$SVC_RNS_DIR/config"
+    if [ "$(id -u)" != 0 ] && [ "$SUBMODE" != new ]; then
+      info "the services' Reticulum config belongs to another user: sudo asks for your password."
+      exec sudo env HOME="$HOME" XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}" XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}" \
+           "$(readlink -f "$0")" "${ORIG_ARGS[@]}"
+    fi
+  else
+    CH_CFG="$RNS_CONFIG"
+  fi
+  [ -f "$CH_CFG" ] || die "$CH_CFG not found: install Reticore first (./install.sh), or start this instance once."
+}
+
+ch_restart_hint() {
+  if [ "$CH_SERVICE" = 1 ]; then info "apply it now: reticore restart"
+  elif alive rnsd; then warn "rnsd is running${NAME:+ for instance $NAME}: the channel changes at its next start (reticore stop${NAME:+ --name $NAME}, then start again)."
+  else info "it is used at the next start of rnsd (reticore all | reticulum${NAME:+ --name $NAME})."; fi
+}
+
+channel_cmd() {
+  local cur cur_name cur_secret label
+  case "$SUBMODE" in
+    new)
+      [ -n "$CH_FILE" ] || die "reticore channel new --secret FILE [--channel-name NAME]"
+      [ -e "$CH_FILE" ] && die "$CH_FILE already exists: not overwriting a channel secret."
+      label="${CH_NAME:-RNS-PRIVATE}"; ch_valid_name "$label"
+      local secret; secret="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+      [[ "$secret" =~ ^[0-9a-f]{32}$ ]] || die "could not read 16 random bytes."
+      ( umask 077; printf '# Reticore private channel. Keep it secret: hand it over in person,\n# never by mail, chat or Git. Join with: reticore channel join --secret THIS_FILE\nname = %s\nsecret = %s\n' "$label" "$secret" > "$CH_FILE" )
+      ok "channel '$label' created in $CH_FILE (mode 600), channel hash $(printf '%s' "$secret" | ch_check_code)"
+      info "join it here too: reticore channel join --secret $CH_FILE"
+      ;;
+    join)
+      ch_target
+      if [ -n "$CH_FILE" ]; then ch_parse "$CH_FILE"
+      else
+        [ -t 0 ] || die "no --secret FILE and no terminal to type the secret."
+        local typed; read -rsp "Channel secret (32 hexadecimal characters): " typed; echo
+        CH_SECRET="$(printf '%s' "$typed" | tr -d '[:space:]' | tr 'A-F' 'a-f')"; CH_FILE_NAME=""
+        [[ "$CH_SECRET" =~ ^[0-9a-f]{32}$ ]] || die "invalid secret: 32 hexadecimal characters expected."
+      fi
+      cur="$(ch_edit "$CH_CFG" show | head -1)" || die "could not read $CH_CFG"
+      cur_name="${cur%%|*}"
+      label="${CH_NAME:-${CH_FILE_NAME:-}}"
+      [ -z "$label" ] && { [ "$cur_name" != RNSTunnel ] && label="$cur_name" || label="RNS-PRIVATE"; }
+      ch_valid_name "$label"
+      cp -p "$CH_CFG" "$CH_CFG.before-channel-$(date +%Y%m%d-%H%M%S)"
+      ch_edit "$CH_CFG" join "$label" 3<<<"$CH_SECRET" || die "could not update $CH_CFG (backup kept next to it)."
+      chmod 600 "$CH_CFG" "$CH_CFG".before-channel-* 2>/dev/null || true
+      ok "private channel '$label' set in $CH_CFG, channel hash $(printf '%s' "$CH_SECRET" | ch_check_code)"
+      info "compare the check code with the person who gave you the file: it must be the same."
+      ch_restart_hint
+      ;;
+    leave)
+      ch_target
+      cp -p "$CH_CFG" "$CH_CFG.before-channel-$(date +%Y%m%d-%H%M%S)"
+      ch_edit "$CH_CFG" leave || die "could not update $CH_CFG (backup kept next to it)."
+      chmod 600 "$CH_CFG" "$CH_CFG".before-channel-* 2>/dev/null || true
+      warn "back to the PUBLIC default channel in $CH_CFG: anyone can read your node names and see Reticulum traffic."
+      ch_restart_hint
+      ;;
+    status|"")
+      ch_target
+      cur="$(ch_edit "$CH_CFG" show | head -1)" || die "could not read $CH_CFG"
+      cur_name="${cur%%|*}"; cur_secret="${cur#*|}"
+      if [ -z "$cur_secret" ]; then warn "$CH_CFG: public default channel '$cur_name' (not private)."
+      else ok "$CH_CFG: private channel '$cur_name', channel hash $(printf '%s' "$cur_secret" | ch_check_code)"; fi
+      ;;
+    *) die "reticore channel new | join | leave | status (reticore --help)" ;;
+  esac
+}
+
 # ------------------------------------------------------------------ modes
 case "$MODE" in
   mesh)
@@ -1014,6 +1168,8 @@ case "$MODE" in
       *) die "reticore service install | uninstall | status" ;;
     esac
     ;;
+
+  channel) channel_cmd ;;
 
   --version|version) echo "reticore $RETICORE_VERSION" ;;
   -h|--help|help|"") usage ;;

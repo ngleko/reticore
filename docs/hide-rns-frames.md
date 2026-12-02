@@ -2,7 +2,7 @@
 
 Status: **design note, 2026-11-30**. Nothing below is implemented yet; this file records
 the observed behaviour and how to filter it, so the work can be picked up later.
-Target: Reticore 0.4.0.
+Target: Reticore 0.5.0.
 
 ## 1. What users see
 

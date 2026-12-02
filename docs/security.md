@@ -40,6 +40,6 @@ Reticore therefore binds coresplitter to `127.0.0.1` and refuses `0.0.0.0` (`RET
 ## Known open points
 
 - The Smart MeshCore Interface joins a discovery channel whose secret is written in its source code:
-  peer announcements on it are readable by anyone. Setting a private `channel_secret` (and an IFAC
-  `network_name`/`passphrase`) on **all** your nodes at once fixes it.
+  peer announcements on it are readable by anyone. `reticore channel join --secret FILE` on **all**
+  your nodes sets a private `channel_secret` (an IFAC `network_name`/`passphrase` adds a second layer).
 - Downloads are pinned and SHA256-checked, but Python packages are pinned by version, not by hash.
