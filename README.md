@@ -41,7 +41,7 @@ together reliably:
 
 ## Status
 
-Reticore 0.4.1 was tested on Kali Linux (x86-64) with Heltec V3 radios running the MeshCore
+Reticore 0.4.2 was tested on Kali Linux (x86-64) with Heltec V3 radios running the MeshCore
 companion USB firmware 1.18.0, EU/UK Narrow preset (869.618 MHz, SF8, BW 62.5 kHz, CR 4/8).
 
 | Feature | Status |
@@ -68,8 +68,8 @@ companion USB firmware 1.18.0, EU/UK Narrow preset (869.618 MHz, SF8, BW 62.5 kH
 ## Install
 
 ```bash
-git clone https://github.com/<you>/reticore.git      # or: sha256sum -c reticore-0.4.1.zip.sha256
-cd reticore                                          #     unzip reticore-0.4.1.zip && cd reticore-0.4.1
+git clone https://github.com/<you>/reticore.git      # or: sha256sum -c reticore-0.4.2.zip.sha256
+cd reticore                                          #     unzip reticore-0.4.2.zip && cd reticore-0.4.2
 ./install.sh                                         # add --channel FILE to join your private channel
 ```
 
@@ -82,6 +82,7 @@ The installer is idempotent: run it again to repair or update; it skips what is 
 | `--no-reticulum`, `--no-meshcore-open`, `--no-coresplitter` | Skip a component |
 | `--coresplitter-bin FILE` | Use a prebuilt coresplitter binary instead of compiling it |
 | `--with-observer` | Also install the passive packet observer used by `--observe` (own virtual environment, pinned versions in `requirements-observer.txt`) |
+| `--no-lxmf-patch` | Do not apply the LXMF client fix (step 1), and remove it if it was applied |
 | `--channel FILE` | Join your group's private Reticulum channel (file made by `reticore channel new`, see [Private channel](#private-channel)) |
 | `--uninstall` | Remove Reticore; keeps your identities and messages |
 
@@ -93,6 +94,12 @@ What it does, step by step:
    `~/.reticulum/interfaces/`. If you have no `~/.reticulum/config`, it installs
    `config/reticulum.conf`. If you have one, it **keeps it** and only adds or updates the
    `[[Smart MeshCore Interface]]` block (a timestamped backup is saved next to it).
+   It then applies a small **LXMF client fix** (`patches/lxmf_identify_delay.py`): when you fetch
+   your messages from a propagation node over LoRa, LXMF sends its identify packet (2 fragments)
+   and immediately the message-list request, which can overtake the second fragment; the node then
+   answers "no identity" (NomadNet: *Remote got no identity*). The fix sends the request 12 s later
+   (`LXMF_IDENTIFY_DELAY`). A copy of the original file is kept; an unexpected LXMF version is left
+   untouched; `--no-lxmf-patch` removes it.
 2. **meshcore-open**: downloads the official Linux build, checks its SHA256, unpacks it.
 3. **coresplitter**: clones it, checks out the pinned commit, builds it with `cargo build --release --locked`
    (without Bluetooth), keeps the 7.5 MB binary and deletes the build files.
@@ -341,7 +348,7 @@ yourself only if you are sure.
 
 ## Roadmap: the complete architecture
 
-Reticore 0.4.1 covers the **user terminal**, the supervision observer and the **core node** (service mode). The goal is a complete, working off-grid network;
+Reticore 0.4.2 covers the **user terminal**, the supervision observer and the **core node** (service mode). The goal is a complete, working off-grid network;
 each part is added to Reticore once it is validated on hardware.
 
 | Component | What it does | Status |
@@ -359,7 +366,8 @@ Also planned: an upstream duty-cycle limiter driven by the firmware's real airti
 ## Credits and licenses
 
 Reticore is released under the **GNU GPL v3.0** (see `LICENSE`). It downloads and runs, without
-modifying them:
+modifying them (except the one-function LXMF client fix described in step 1 of the installer,
+applied to your local copy only):
 
 - [Reticulum](https://github.com/markqvist/Reticulum), [LXMF](https://github.com/markqvist/LXMF),
   [NomadNet](https://github.com/markqvist/NomadNet) by Mark Qvist (Reticulum License);
