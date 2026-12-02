@@ -2,7 +2,24 @@
 
 All notable changes to Reticore are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [0.4.1] - 2026-12-02
+
+### Fixed
+- `reticore stop` and Ctrl+C now stop the observer started with `--observe`. Since 0.3.1 the recorded
+  process is the restart loop around `observer-run`, which the process check did not recognise: the PID
+  file was dropped and the observer kept running (and restarting) after everything else had stopped.
+- The observer always runs from the folder of its configuration (private state folder, or
+  `/etc/reticore` for the service), never from the folder `reticore` was started in. meshcore-packet-capture
+  reads a `.env` file from its current folder, and it crashed at start, in a loop, when that folder had
+  been deleted.
+
+### Changed
+- `install.sh`: the observer step and `observer.conf` no longer say "Beacon" (any MeshCore MQTT broker).
+- `reticore-observer.service`: description "Passive MeshCore observer (meshcore-packet-capture,
+  reticore)" instead of "Beacon observer"; the observer works with any MeshCore MQTT broker.
+- `reticore`: the remaining observer messages and comments no longer say "Beacon"; the broker entry of the
+  generated observer configuration is named `broker` (a label only). README and `requirements-observer.txt`
+  describe the observer for any MeshCore MQTT broker; the supervision row of the roadmap is now available.
 
 ## [0.4.0] - 2026-12-02
 

@@ -22,7 +22,7 @@ together reliably:
   are tuned for the US 915 MHz band, where there is no duty-cycle limit);
 - **secure defaults**: coresplitter only listens on `127.0.0.1`, identities are private (700/600);
 - **several radios on one computer** (`--name`, chosen ports) and an optional **passive observer**
-  for a private [Beacon](https://github.com/MeshCore-Beacon) supervision server (`--observe`).
+  for a private supervision server reading a MeshCore MQTT broker (`--observe`).
 
 ```
              your PC (or a Raspberry Pi)
@@ -41,7 +41,7 @@ together reliably:
 
 ## Status
 
-Reticore 0.4.0 was tested on Kali Linux (x86-64) with Heltec V3 radios running the MeshCore
+Reticore 0.4.1 was tested on Kali Linux (x86-64) with Heltec V3 radios running the MeshCore
 companion USB firmware 1.18.0, EU/UK Narrow preset (869.618 MHz, SF8, BW 62.5 kHz, CR 4/8).
 
 | Feature | Status |
@@ -68,8 +68,8 @@ companion USB firmware 1.18.0, EU/UK Narrow preset (869.618 MHz, SF8, BW 62.5 kH
 ## Install
 
 ```bash
-git clone https://github.com/<you>/reticore.git      # or: sha256sum -c reticore-0.4.0.zip.sha256
-cd reticore                                          #     unzip reticore-0.4.0.zip && cd reticore-0.4.0
+git clone https://github.com/<you>/reticore.git      # or: sha256sum -c reticore-0.4.1.zip.sha256
+cd reticore                                          #     unzip reticore-0.4.1.zip && cd reticore-0.4.1
 ./install.sh                                         # add --channel FILE to join your private channel
 ```
 
@@ -341,14 +341,14 @@ yourself only if you are sure.
 
 ## Roadmap: the complete architecture
 
-Reticore 0.4.0 covers the **user terminal**, the supervision observer and the **core node** (service mode). The goal is a complete, working off-grid network;
+Reticore 0.4.1 covers the **user terminal**, the supervision observer and the **core node** (service mode). The goal is a complete, working off-grid network;
 each part is added to Reticore once it is validated on hardware.
 
 | Component | What it does | Status |
 | --- | --- | --- |
 | User terminal (`reticore mesh / reticulum / all`) | MeshCore GUI + NomadNet on one radio; several radios per computer | Available (0.2.0) |
 | Core node profile (Raspberry Pi) | rnsd as a transport node, `lxmd` store-and-forward, coresplitter, as systemd services | Available (0.3.0, `reticore service install`) |
-| Supervision | Observer: `--observe` (available, 0.2.0). Server side: at least two MeshCore observers (raw RX log, never on a production repeater) → private MQTT broker (TLS, token authentication per observer) → [Beacon](https://github.com/MeshCore-Beacon/beacon-server) (map, routes, metadata an outside observer can see), reachable only through WireGuard | Planned |
+| Supervision | Observer: `--observe` (available, 0.2.0). Server side: at least two MeshCore observers (raw RX log, never on a production repeater) → private MQTT broker ([meshcore-mqtt-broker](https://github.com/michaelhart/meshcore-mqtt-broker), token signed by each observer's radio, loopback only) → a supervision console (map, routes, metadata an outside observer can see). Running on the team's Pi since 2026-12-02 | Available |
 | Portable kits | Pi Zero 2 W + companion + battery, local Wi-Fi so a phone can use the MeshCore app and Sideband | Planned |
 | Internet gateway | rnsd Backbone interface inside WireGuard (+ Rosenpass), default-deny firewall, on/off switch | Planned (optional) |
 | Hide Reticulum frames from MeshCore apps | coresplitter shows `Q…`/`R…`/`P…` frames to meshcore-open; filter them per port, `rnsd` still gets everything ([design note](docs/hide-rns-frames.md)) | Planned (0.5.0) |

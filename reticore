@@ -47,7 +47,7 @@
 # reticore started, rnsd included, so that no transmission stays queued. Logs: ~/.local/state/reticore/
 set -uo pipefail
 umask 077
-RETICORE_VERSION="0.4.0"
+RETICORE_VERSION="0.4.1"
 
 # ------------------------------------------------------------------ configuration
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/reticore"
@@ -156,7 +156,7 @@ load_ports() {  # load_ports NAME -> sets I_APP I_RNS I_OBS (empty if unknown)
 # Each component started has $STATE/<name>.pid, written BY the process itself just before it
 # becomes the program (exec), so the PID is always the program's own, whatever setsid does.
 # The command line is checked before killing, so a PID reused by another program is never touched.
-declare -A PATTERN=( [coresplitter]="coresplitter" [meshcore-open]="meshcore_open" [rnsd]="rnsd" [nomadnet]="nomadnet.nomadnet" [observer]="meshcore_packet_capture" )
+declare -A PATTERN=( [coresplitter]="coresplitter" [meshcore-open]="meshcore_open" [rnsd]="rnsd" [nomadnet]="nomadnet.nomadnet" [observer]="observer-run" )   # the loop of start_observer (0.3.1 and later)
 STARTED=()
 
 alive() {  # alive component [statedir]
@@ -289,12 +289,12 @@ need_gui() {
 need_observer() {
   [ "$OBSERVE" = 1 ] || return 0
   "$OBS_VENV/bin/python" -I -c 'import meshcore_packet_capture' 2>/dev/null \
-    || die "--observe: the Beacon observer is not installed. Run: ./install.sh --with-observer"
+    || die "--observe: the observer is not installed. Run: ./install.sh --with-observer"
   [ -f "$OBS_CONF" ] || die "--observe: $OBS_CONF is missing. Run: ./install.sh --with-observer"
   # shellcheck source=/dev/null
   . "$OBS_CONF"
   [ -n "${OBS_IATA:-}" ] && [ -n "${OBS_AUDIENCE:-}" ] && [ -n "${OBS_BROKER_HOST:-}" ] \
-    || die "--observe: set OBS_IATA, OBS_AUDIENCE and OBS_BROKER_HOST in $OBS_CONF (your Beacon broker)."
+    || die "--observe: set OBS_IATA, OBS_AUDIENCE and OBS_BROKER_HOST in $OBS_CONF (your MeshCore MQTT broker)."
 }
 
 pick_radio() {
@@ -473,7 +473,7 @@ wait_interface_online() {  # best effort: report when the Smart interface talks 
   warn "the Smart MeshCore Interface is not online yet (it keeps retrying): see $STATE/rnsd.log"
 }
 
-# Passive Beacon observer (meshcore-packet-capture) on the coresplitter observer port. It never
+# Passive MeshCore observer (meshcore-packet-capture) on the coresplitter observer port. It never
 # sends adverts nor neighbour queries, and signs its broker token ON the radio (the private key
 # never leaves it). It gives up when the radio disappears for a while, so it runs in a loop that
 # restarts it after 10 s. It can also stay alive but deaf (see write_observer_runner), so it is
@@ -495,7 +495,7 @@ start_observer() {
     done' _ "$STATE/observer-run" "$OBS_VENV/bin/python" "$toml" "$SPLITTER_HOST" "$PORT_OBS"
   for _ in $(seq 1 40); do
     alive observer || { tail -n 15 "$STATE/observer.log" >&2; die "the observer exited (log above)."; }
-    grep -q "Connected to MQTT broker" "$STATE/observer.log" 2>/dev/null && { ok "observer connected to the Beacon broker $OBS_BROKER_HOST:${OBS_BROKER_PORT:-8883} (IATA $OBS_IATA)"; return; }
+    grep -q "Connected to MQTT broker" "$STATE/observer.log" 2>/dev/null && { ok "observer connected to the MQTT broker $OBS_BROKER_HOST:${OBS_BROKER_PORT:-8883} (IATA $OBS_IATA)"; return; }
     sleep 0.5
   done
   warn "the observer is not connected to the broker yet (it keeps retrying): see $STATE/observer.log"
@@ -515,6 +515,10 @@ write_observer_runner() {  # write_observer_runner FILE
 # Written by reticore. Usage: observer-run PYTHON TOML HOST PORT
 py="$1" toml="$2" host="$3" port="$4"
 grace="${RETICORE_OBS_GRACE:-180}" step="${RETICORE_OBS_STEP:-30}"
+# Run from the folder of the TOML (private state folder, or /etc/reticore for the service), never
+# from the caller's folder: meshcore-packet-capture reads a .env file from its current folder, and
+# it crashes at start when that folder no longer exists (02/12: a folder deleted under the shell).
+cd "$(dirname "$toml")" || { echo "[reticore] observer: cannot enter $(dirname "$toml")"; exit 1; }
 "$py" -I -m meshcore_packet_capture --config "$toml" & c=$!
 trap 'kill "$c" 2>/dev/null; wait "$c"; exit 0' TERM INT
 if ! command -v ss >/dev/null 2>&1; then
@@ -561,7 +565,7 @@ data_dir = "$datadir"
 binary_interface_enabled = false
 
 [[broker]]
-name = "beacon"
+name = "broker"
 enabled = true
 server = "$OBS_BROKER_HOST"
 port = ${OBS_BROKER_PORT:-8883}
@@ -824,9 +828,9 @@ EOF
     mkdir -p "$R$obsvenv/bin"
     write_observer_runner "$R$obsvenv/bin/reticore-observer-run"   # the watchdog (see start_observer)
     cat > "$R$SVC_UNITS/reticore-observer.service" <<EOF
-# Written by reticore $RETICORE_VERSION. Passive Beacon observer (no adverts, no neighbour queries).
+# Written by reticore $RETICORE_VERSION. Passive MeshCore observer for an MQTT broker (no adverts, no neighbour queries).
 [Unit]
-Description=Beacon observer (meshcore-packet-capture, reticore)
+Description=Passive MeshCore observer (meshcore-packet-capture, reticore)
 Wants=reticore-coresplitter.service
 After=reticore-coresplitter.service
 

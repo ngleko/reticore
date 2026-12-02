@@ -1,5 +1,6 @@
-# Beacon observer (optional, install.sh --with-observer), in its own virtual environment because it
-# needs a newer meshcore than Reticulum's. Versions validated on hardware with Beacon 2.2.0, 2026-11-30.
+# Passive MeshCore observer (optional, install.sh --with-observer), in its own virtual environment because it
+# needs a newer meshcore than Reticulum's. Versions validated on hardware with Beacon 2.2.0 (2026-11-30) and the
+# a team supervision console through meshcore-mqtt-broker (2026-12-02).
 meshcore-packet-capture @ git+https://github.com/agessaman/meshcore-packet-capture@d797e43010a7c9e00def74f9412c24e7a332adbe
 meshcore==2.3.19
 paho-mqtt==2.2.0

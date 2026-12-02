@@ -23,7 +23,7 @@
 #   -h, --help               show this help
 set -euo pipefail
 
-RETICORE_VERSION="0.4.0"
+RETICORE_VERSION="0.4.1"
 
 # ------------------------------------------------------------------ pinned versions
 MO_VERSION="99.0.3"
@@ -347,9 +347,9 @@ command -v update-desktop-database >/dev/null && update-desktop-database -q "$DE
 ok "'reticore' command and 'Reticore · …' menu entries installed"
 case ":$PATH:" in *":$BIN_DIR:"*) ;; *) warn "$BIN_DIR is not in your PATH: add  export PATH=\"\$HOME/.local/bin:\$PATH\"  to ~/.bashrc or ~/.zshrc." ;; esac
 
-# ------------------------------------------------------------------ 5. Beacon observer (optional)
+# ------------------------------------------------------------------ 5. Packet observer (optional)
 if [ "$DO_OBS" = 1 ]; then
-  step "5. Beacon observer (meshcore-packet-capture, passive)"
+  step "5. Packet observer (meshcore-packet-capture, passive)"
   [ -f "$SRC/requirements-observer.txt" ] || die "Incomplete Reticore folder: requirements-observer.txt is missing."
   OPY="${PY:-}"
   if [ -z "$OPY" ]; then
@@ -370,10 +370,10 @@ if [ "$DO_OBS" = 1 ]; then
   mkdir -p "$CONF_DIR"
   if [ ! -f "$CONF_DIR/observer.conf" ]; then
     cat > "$CONF_DIR/observer.conf" <<'OBSEOF'
-# Beacon observer settings, read by 'reticore … --observe'. Fill in once.
+# Packet observer settings, read by 'reticore … --observe'. Fill in once.
 # The observer is passive (no adverts, no neighbour queries) and signs its broker token ON the radio.
-OBS_IATA=""                    # 3-letter area code shown in Beacon, e.g. RNS for Rennes
-OBS_BROKER_HOST="127.0.0.1"    # your Beacon MQTT broker (keep it private: loopback, SSH tunnel or WireGuard)
+OBS_IATA=""                    # 3-letter area code shown by the dashboard, e.g. RNS for Rennes
+OBS_BROKER_HOST="127.0.0.1"    # your MeshCore MQTT broker (keep it private: loopback, SSH tunnel or WireGuard)
 OBS_BROKER_PORT=8883
 OBS_TRANSPORT="websockets"     # websockets or tcp
 OBS_WEBSOCKET_PATH="/"
