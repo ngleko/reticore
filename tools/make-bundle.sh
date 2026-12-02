@@ -16,6 +16,7 @@ mkdir -p "$D/third_party" "$ROOT/dist"
 
 cp -r "$ROOT/install.sh" "$ROOT/reticore" "$ROOT/requirements.txt" "$ROOT/requirements-observer.txt" "$ROOT/README.md" \
       "$ROOT/LICENSE" "$ROOT/CHANGELOG.md" "$ROOT/config" "$ROOT/docs" "$D/"
+[ -d "$ROOT/patches" ] && cp -r "$ROOT/patches" "$D/"   # LXMF client fix applied by install.sh (0.4.2)
 curl -fsSL --proto '=https' -o "$D/third_party/SmartMeshCoreInterface.py" "$SMCI_URL"
 [ "$(sha256sum "$D/third_party/SmartMeshCoreInterface.py" | cut -d' ' -f1)" = "$SMCI_SHA256" ] \
   || { echo "SHA256 mismatch for the Smart MeshCore Interface" >&2; exit 1; }

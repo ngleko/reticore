@@ -3,7 +3,8 @@
 #
 # Installs, for the current user only (nothing system-wide except packages you approve):
 #   1. Reticulum, LXMF, NomadNet and the Smart MeshCore Interface (pinned versions,
-#      SHA256-checked), with an EU/ETSI-compliant duty-cycle configuration
+#      SHA256-checked), with an EU/ETSI-compliant duty-cycle configuration, and the LXMF client
+#      fix for fetching messages from a propagation node over LoRa (patches/lxmf_identify_delay.py)
 #   2. meshcore-open (official Linux build of the MeshCore GUI, SHA256-checked)
 #   3. coresplitter (MeshCore companion multiplexer), built from a pinned commit, without BLE
 #   4. the `reticore` command and desktop menu entries
@@ -18,12 +19,13 @@
 #   --no-coresplitter        skip step 3
 #   --coresplitter-bin FILE  use an already-built coresplitter binary instead of compiling
 #   --with-observer          also install the packet observer (meshcore-packet-capture v2.2.1)
+#   --no-lxmf-patch          do not apply the LXMF client fix (and remove it if it was applied)
 #   --channel FILE           join a private Reticulum channel (file from reticore channel new)
 #   --uninstall              remove Reticore (keeps your identities in ~/.reticulum, ~/.nomadnetwork)
 #   -h, --help               show this help
 set -euo pipefail
 
-RETICORE_VERSION="0.4.1"
+RETICORE_VERSION="0.4.2"
 
 # ------------------------------------------------------------------ pinned versions
 MO_VERSION="99.0.3"
@@ -52,7 +54,7 @@ RNS_DIR="$HOME/.reticulum"
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # ------------------------------------------------------------------ options
-YES=0; FORCE=0; DO_RNS=1; DO_MO=1; DO_CS=1; CS_PREBUILT=""; UNINSTALL=0; DO_OBS=0; CHANNEL_FILE=""
+YES=0; FORCE=0; DO_LXMF_PATCH=1; DO_RNS=1; DO_MO=1; DO_CS=1; CS_PREBUILT=""; UNINSTALL=0; DO_OBS=0; CHANNEL_FILE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --yes|-y) YES=1; shift ;;
@@ -62,9 +64,10 @@ while [ $# -gt 0 ]; do
     --no-coresplitter) DO_CS=0; shift ;;
     --coresplitter-bin) CS_PREBUILT="${2:?--coresplitter-bin needs a file}"; shift 2 ;;
     --with-observer) DO_OBS=1; shift ;;
+    --no-lxmf-patch) DO_LXMF_PATCH=0; shift ;;
     --channel) CHANNEL_FILE="${2:?--channel needs a channel file}"; shift 2 ;;
     --uninstall) UNINSTALL=1; shift ;;
-    -h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -128,7 +131,7 @@ if [ "${#MISSING[@]}" -gt 0 ]; then
   fi
 fi
 ok "base tools present"
-for f in config/reticulum.conf requirements.txt reticore; do
+for f in config/reticulum.conf requirements.txt reticore patches/lxmf_identify_delay.py; do
   [ -f "$SRC/$f" ] || die "Incomplete Reticore folder: $f is missing next to install.sh."
 done
 
@@ -177,6 +180,21 @@ for line in open(sys.argv[1]):
 if bad: print("    " + ", ".join(bad)); sys.exit(1)
 EOF
   ok "rns, lxmf, nomadnet, meshcore installed in $VENV"
+
+  # LXMF client fix (fetching messages from a propagation node over LoRa): the list request is sent
+  # 12 s after identify, so that it cannot overtake the 2-fragment identify packet. Re-applied after
+  # --force (fresh venv). An unexpected LXMF version is left untouched, with a warning.
+  if [ "$DO_LXMF_PATCH" = 1 ]; then
+    set +e; out="$("$VENV/bin/python" -I "$SRC/patches/lxmf_identify_delay.py" apply 2>&1)"; rc=$?; set -e
+    case "$rc" in
+      0) ok "LXMF client fix: $out" ;;
+      3) warn "LXMF client fix: $out" ;;
+      *) die "LXMF client fix failed: $out" ;;
+    esac
+  else
+    set +e; out="$("$VENV/bin/python" -I "$SRC/patches/lxmf_identify_delay.py" remove 2>&1)"; rc=$?; set -e
+    [ "$rc" = 0 ] && ok "LXMF client fix not used: $out" || warn "LXMF client fix: $out"
+  fi
 
   # Smart MeshCore Interface: local copy (offline bundle) or pinned upstream commit.
   SMCI="$SRC/third_party/SmartMeshCoreInterface.py"

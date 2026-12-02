@@ -2,6 +2,16 @@
 
 All notable changes to Reticore are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [0.4.2] - 2026-12-02
+
+### Added
+- `install.sh` applies the LXMF client fix for fetching messages from a propagation node over LoRa
+  (`patches/lxmf_identify_delay.py`): the message-list request is sent 12 s after identify
+  (`LXMF_IDENTIFY_DELAY`), so it can no longer overtake the 2-fragment identify packet ("Remote got no
+  identity"). It was a separate script before; it is now applied at every install, including after
+  `--force`. Idempotent, original file kept, unexpected LXMF versions left untouched with a warning.
+  New option `--no-lxmf-patch` (does not apply it, and removes it if present).
+
 ## [0.4.1] - 2026-12-02
 
 ### Fixed
