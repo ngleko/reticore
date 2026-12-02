@@ -4,6 +4,29 @@ All notable changes to Reticore are documented here. Format: [Keep a Changelog](
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-02
+
+### Added
+- Private Reticulum channel in one command. `reticore channel new --secret FILE [--channel-name NAME]`
+  creates a channel file (name + 16 random bytes, mode 600) to hand over in person;
+  `reticore channel join --secret FILE` writes it into the `[[Smart MeshCore Interface]]` block of
+  the Reticulum config (this instance, `--name`, `--rns-config`, or the services with `--service`),
+  with a timestamped backup; `channel leave` goes back to the public default; `channel status`
+  shows the current one. Each command prints the channel hash and a check code (first 4 bytes of
+  SHA-256 of the secret) that two members compare by voice. The secret is never taken from the
+  command line (`ps`, shell history): from the file, or typed hidden. A file holding only the
+  32 hex characters is accepted.
+- `install.sh --channel FILE`: install and join the private channel in one step (the file is
+  checked before the long steps).
+
+### Changed
+- `--observe` is described as what it is: a passive observer publishing to any MeshCore MQTT broker
+  (Beacon, CoreScope or your own dashboard), not a Beacon-only feature.
+
+### Fixed
+- `install.sh` and `reticore` no longer stop with "USER: unbound variable" when `USER` is not set
+  (cron, systemd, `env -i`).
+
 ## [0.3.1] - 2026-12-01
 
 ### Fixed
@@ -19,7 +42,7 @@ All notable changes to Reticore are documented here. Format: [Keep a Changelog](
 ### Documentation
 - `docs/hide-rns-frames.md`: why meshcore-open shows unreadable `Q…`/`R…`/`P…` messages
   (Reticulum interface frames shared by coresplitter with every app) and the design of a
-  per-port filter in coresplitter, with its tests. Not implemented yet (planned for 0.4.0).
+  per-port filter in coresplitter, with its tests. Not implemented yet (planned for 0.5.0).
 - README: troubleshooting entry and roadmap line for this filter.
 
 ## [0.3.0] - 2026-11-30

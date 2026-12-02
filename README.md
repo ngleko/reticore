@@ -41,7 +41,7 @@ together reliably:
 
 ## Status
 
-Reticore 0.3.1 was tested on Kali Linux (x86-64) with Heltec V3 radios running the MeshCore
+Reticore 0.4.0 was tested on Kali Linux (x86-64) with Heltec V3 radios running the MeshCore
 companion USB firmware 1.18.0, EU/UK Narrow preset (869.618 MHz, SF8, BW 62.5 kHz, CR 4/8).
 
 | Feature | Status |
@@ -51,7 +51,8 @@ companion USB firmware 1.18.0, EU/UK Narrow preset (869.618 MHz, SF8, BW 62.5 kH
 | `reticore all`: both stacks on one radio | Validated end to end between two radios: at the same time, a MeshCore direct message was acknowledged in 4 s and an LXMF message was delivered in 19 s (reply in 10 s) |
 | ETSI duty-cycle proof (85-min load test against the firmware airtime counter) | Validated: 6.33 % of the hour on air, under the 10 % limit |
 | Two radios on one computer (`--name`, `--port-meshcore`, `--port-reticulum`) | Validated: two instances side by side, LXMF delivered in 17 s between them (reply in 8.5 s) |
-| `--observe`: passive Beacon observer on the same radio | Validated with Beacon 2.2.0; restarted automatically 10 s after a crash, or after 3 min without a link to coresplitter (watchdog, 0.3.1) |
+| Private Reticulum channel (`reticore channel`, `install.sh --channel`) | Tested on a copy of the config and with a full install in an empty home directory; the existing team channel is read back with the expected channel hash |
+| `--observe`: passive packet observer on the same radio | Validated with Beacon 2.2.0 and CoreScope 3.19; restarted automatically 10 s after a crash, or after 3 min without a link to coresplitter (watchdog, 0.3.1) |
 | Raspberry Pi service mode (`reticore service install`, arm64, Debian 13) | Validated on a Pi 4: relay and store-and-forward over radio, full restart in 15 s after a reboot |
 
 ## Requirements
@@ -67,9 +68,9 @@ companion USB firmware 1.18.0, EU/UK Narrow preset (869.618 MHz, SF8, BW 62.5 kH
 ## Install
 
 ```bash
-git clone https://github.com/<you>/reticore.git      # or unzip reticore-0.2.0.zip
-cd reticore
-./install.sh
+git clone https://github.com/<you>/reticore.git      # or: sha256sum -c reticore-0.4.0.zip.sha256
+cd reticore                                          #     unzip reticore-0.4.0.zip && cd reticore-0.4.0
+./install.sh                                         # add --channel FILE to join your private channel
 ```
 
 The installer is idempotent: run it again to repair or update; it skips what is already there.
@@ -80,7 +81,8 @@ The installer is idempotent: run it again to repair or update; it skips what is 
 | `--force` | Reinstall components that are already present |
 | `--no-reticulum`, `--no-meshcore-open`, `--no-coresplitter` | Skip a component |
 | `--coresplitter-bin FILE` | Use a prebuilt coresplitter binary instead of compiling it |
-| `--with-observer` | Also install the passive Beacon observer used by `--observe` (own virtual environment, pinned versions in `requirements-observer.txt`) |
+| `--with-observer` | Also install the passive packet observer used by `--observe` (own virtual environment, pinned versions in `requirements-observer.txt`) |
+| `--channel FILE` | Join your group's private Reticulum channel (file made by `reticore channel new`, see [Private channel](#private-channel)) |
 | `--uninstall` | Remove Reticore; keeps your identities and messages |
 
 What it does, step by step:
@@ -95,9 +97,10 @@ What it does, step by step:
 3. **coresplitter**: clones it, checks out the pinned commit, builds it with `cargo build --release --locked`
    (without Bluetooth), keeps the 7.5 MB binary and deletes the build files.
 4. **`reticore`**: installs the command in `~/.local/bin` and three menu entries ("Reticore · …").
-5. **Beacon observer** (only with `--with-observer`): creates `~/.local/share/reticore/obs-venv`,
+5. **Packet observer** (only with `--with-observer`): creates `~/.local/share/reticore/obs-venv`,
    installs meshcore-packet-capture at a pinned upstream commit, and writes
    `~/.config/reticore/observer.conf` for you to fill in (area code, broker, token audience).
+6. **Private channel** (only with `--channel FILE`): runs `reticore channel join --secret FILE`.
 
 Before first use, check with the MeshCore app that the radio runs the companion USB firmware with
 your region's preset, then disconnect the app.
@@ -109,6 +112,7 @@ reticore <mode> [--port DEV] [--headless] [--name NAME] [--port-meshcore N] [--p
                 [--observe] [--port-observer N] [--rns-config DIR]
 reticore service install --port DEV [--observe] | service uninstall      # always-on node
 reticore start | restart | logs [COMPONENT]                               # service mode
+reticore channel new | join | leave | status [--secret FILE] [--service] # private channel
 ```
 
 | Mode | Starts | When to use it |
@@ -126,7 +130,7 @@ reticore start | restart | logs [COMPONENT]                               # serv
 | `--headless` | Do not open the graphical apps; keep the services running until Ctrl+C. For servers, Raspberry Pi, tests. |
 | `--name NAME` | A separate instance, to run a second radio on the same computer (see below). |
 | `--port-meshcore N`, `--port-reticulum N` | coresplitter ports for the MeshCore app and for rnsd (default 5000 and 5001). |
-| `--observe` | Also start a passive Beacon observer on the same radio (see below). |
+| `--observe` | Also start a passive packet observer on the same radio, publishing to a MeshCore MQTT broker (see below). |
 | `--port-observer N` | coresplitter port for the observer (default: `--port-reticulum` + 1). |
 | `--rns-config DIR` | Reticulum config directory (default `~/.reticulum`, or `~/.reticulum-NAME`). Remembered by the instance. |
 
@@ -168,10 +172,12 @@ profile (`~/.nomadnetwork-NAME`) and Reticulum directory. On first use, `~/.reti
 from `~/.reticulum/config` (same interface block, duty cycle and private channel) with its own
 `instance_name`; the identity is not copied, so each radio has its own Reticulum address.
 
-### Beacon observer (`--observe`)
+### Packet observer (`--observe`)
 
-[Beacon](https://github.com/MeshCore-Beacon) is a passive MeshCore packet analyser fed by observers
-through an MQTT broker. With `--observe`, Reticore opens a third coresplitter port and runs
+The observer feeds a **MeshCore MQTT broker** with every packet its radio receives. Any tool that
+reads such a broker can use it: [Beacon](https://github.com/MeshCore-Beacon),
+[CoreScope](https://github.com/Kpa-clawbot/CoreScope), or your own dashboard. With `--observe`,
+Reticore opens a third coresplitter port and runs
 [meshcore-packet-capture](https://github.com/agessaman/meshcore-packet-capture) on it, so the same
 radio serves the MeshCore app, Reticulum and the supervision at once. The observer never transmits
 (no adverts, no neighbour queries) and signs its broker token on the radio: the private key never
@@ -183,8 +189,27 @@ $EDITOR ~/.config/reticore/observer.conf   # once: OBS_IATA, OBS_AUDIENCE, broke
 reticore all --headless --observe     # e.g. on the always-on Raspberry Pi
 ```
 
-An observer only records what its radio **receives**: its own transmissions are not in Beacon.
+An observer only records what its radio **receives**: its own transmissions are not in the broker.
+A watchdog restarts it when its link to coresplitter is gone for 3 minutes (`RETICORE_OBS_GRACE`).
 Keep the broker private (loopback, SSH tunnel or WireGuard).
+
+### Private channel
+
+The Smart MeshCore Interface carries Reticulum in a MeshCore group channel. Its default key is
+public, so anyone can read your node names and see when you use Reticulum (messages themselves stay
+encrypted). A private channel is a secret shared by your group:
+
+```bash
+reticore channel new --secret channel.txt --channel-name MY-GROUP   # once, by one member
+reticore channel join --secret channel.txt                          # every member (or install.sh --channel)
+reticore channel status                                             # which channel, and its check code
+reticore channel leave                                              # back to the public default
+```
+
+Hand the file over in person (USB key), never by mail, chat or Git, and delete the copies you do not
+need. `join` prints a **check code** (e.g. `3fa1-09c2`): compare it by voice with the member who gave
+you the file. Restart rnsd to apply it (`reticore stop`, then start again; `reticore restart` for the
+services, with `channel join --service`). Nodes with another secret no longer see yours.
 
 ### Always-on node: service mode (Raspberry Pi)
 
@@ -268,10 +293,9 @@ limiter. The full reasoning and measurements are in [docs/duty-cycle.md](docs/du
 - The Smart MeshCore Interface tunnels Reticulum broadcast traffic over a MeshCore group channel
   whose default key is public (it is in the interface's source). Messages stay end-to-end encrypted
   by Reticulum, but anyone can see that your node is a Reticulum gateway and when it is active.
-  For a private group, add the same `channel_name` and `channel_secret` (32 hex characters, kept out
-  of any repository) to the `[[Smart MeshCore Interface]]` block of `~/.reticulum/config` on every
-  node of the group. `reticore` and `install.sh` keep these two keys; nodes with a different secret
-  no longer see each other on the channel.
+  Use a private channel: `reticore channel join --secret FILE` on every node of the group (see
+  [Private channel](#private-channel)). The secret stays in your config (mode 600), never in a
+  repository; `reticore` and `install.sh` keep it when they update the config.
 
 Details: [docs/security.md](docs/security.md).
 
@@ -282,7 +306,7 @@ Details: [docs/security.md](docs/security.md).
 | `~/.local/bin/reticore` | The command (link) |
 | `~/.local/share/reticore/` | venv, meshcore-open, coresplitter binary and sources |
 | `~/.config/reticore/install.conf` | Paths written by the installer |
-| `~/.config/reticore/observer.conf` | Beacon observer settings (`--observe`) |
+| `~/.config/reticore/observer.conf` | Packet observer settings (`--observe`) |
 | `/etc/reticore/service.conf`, `/usr/local/lib/reticore/`, `/etc/systemd/system/reticore-*.service`, `rnsd.service.d/reticore.conf` | Service mode (no secret in them) |
 | `~/.local/state/reticore/` | Logs and PID files (default instance); `…/NAME/` for a named instance |
 | `~/.reticulum-NAME/`, `~/.nomadnetwork-NAME/`, `~/.local/share/coresplitter-NAME/` | A named instance's own Reticulum, NomadNet and coresplitter data (private) |
@@ -317,7 +341,7 @@ yourself only if you are sure.
 
 ## Roadmap: the complete architecture
 
-Reticore 0.3.1 covers the **user terminal**, the supervision observer and the **core node** (service mode). The goal is a complete, working off-grid network;
+Reticore 0.4.0 covers the **user terminal**, the supervision observer and the **core node** (service mode). The goal is a complete, working off-grid network;
 each part is added to Reticore once it is validated on hardware.
 
 | Component | What it does | Status |
@@ -327,7 +351,7 @@ each part is added to Reticore once it is validated on hardware.
 | Supervision | Observer: `--observe` (available, 0.2.0). Server side: at least two MeshCore observers (raw RX log, never on a production repeater) → private MQTT broker (TLS, token authentication per observer) → [Beacon](https://github.com/MeshCore-Beacon/beacon-server) (map, routes, metadata an outside observer can see), reachable only through WireGuard | Planned |
 | Portable kits | Pi Zero 2 W + companion + battery, local Wi-Fi so a phone can use the MeshCore app and Sideband | Planned |
 | Internet gateway | rnsd Backbone interface inside WireGuard (+ Rosenpass), default-deny firewall, on/off switch | Planned (optional) |
-| Hide Reticulum frames from MeshCore apps | coresplitter shows `Q…`/`R…`/`P…` frames to meshcore-open; filter them per port, `rnsd` still gets everything ([design note](docs/hide-rns-frames.md)) | Planned (0.4.0) |
+| Hide Reticulum frames from MeshCore apps | coresplitter shows `Q…`/`R…`/`P…` frames to meshcore-open; filter them per port, `rnsd` still gets everything ([design note](docs/hide-rns-frames.md)) | Planned (0.5.0) |
 | Single-window client | [mesh-client](https://github.com/Colorado-Mesh/mesh-client): MeshCore and LXMF in one app | To evaluate |
 
 Also planned: an upstream duty-cycle limiter driven by the firmware's real airtime counter (`tx_air_secs`).

@@ -7,7 +7,8 @@
 #   2. meshcore-open (official Linux build of the MeshCore GUI, SHA256-checked)
 #   3. coresplitter (MeshCore companion multiplexer), built from a pinned commit, without BLE
 #   4. the `reticore` command and desktop menu entries
-#   5. optional (--with-observer): the passive Beacon observer used by `reticore … --observe`
+#   5. optional (--with-observer): the passive packet observer used by `reticore … --observe`
+#   6. optional (--channel FILE): your private Reticulum channel, written into ~/.reticulum/config
 #
 # Usage: ./install.sh [options]
 #   --yes                    answer "yes" to every question (package installs, dialout group)
@@ -16,12 +17,13 @@
 #   --no-meshcore-open       skip step 2
 #   --no-coresplitter        skip step 3
 #   --coresplitter-bin FILE  use an already-built coresplitter binary instead of compiling
-#   --with-observer          also install the Beacon observer (meshcore-packet-capture v2.2.1)
+#   --with-observer          also install the packet observer (meshcore-packet-capture v2.2.1)
+#   --channel FILE           join a private Reticulum channel (file from reticore channel new)
 #   --uninstall              remove Reticore (keeps your identities in ~/.reticulum, ~/.nomadnetwork)
 #   -h, --help               show this help
 set -euo pipefail
 
-RETICORE_VERSION="0.3.1"
+RETICORE_VERSION="0.4.0"
 
 # ------------------------------------------------------------------ pinned versions
 MO_VERSION="99.0.3"
@@ -50,7 +52,7 @@ RNS_DIR="$HOME/.reticulum"
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # ------------------------------------------------------------------ options
-YES=0; FORCE=0; DO_RNS=1; DO_MO=1; DO_CS=1; CS_PREBUILT=""; UNINSTALL=0; DO_OBS=0
+YES=0; FORCE=0; DO_RNS=1; DO_MO=1; DO_CS=1; CS_PREBUILT=""; UNINSTALL=0; DO_OBS=0; CHANNEL_FILE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --yes|-y) YES=1; shift ;;
@@ -60,11 +62,17 @@ while [ $# -gt 0 ]; do
     --no-coresplitter) DO_CS=0; shift ;;
     --coresplitter-bin) CS_PREBUILT="${2:?--coresplitter-bin needs a file}"; shift 2 ;;
     --with-observer) DO_OBS=1; shift ;;
+    --channel) CHANNEL_FILE="${2:?--channel needs a channel file}"; shift 2 ;;
     --uninstall) UNINSTALL=1; shift ;;
     -h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
 done
+# Check the channel file now, not after a long build.
+if [ -n "$CHANNEL_FILE" ]; then
+  [ -f "$CHANNEL_FILE" ] && [ -r "$CHANNEL_FILE" ] || { echo "--channel: file not found or not readable: $CHANNEL_FILE" >&2; exit 2; }
+  CHANNEL_FILE="$(cd "$(dirname "$CHANNEL_FILE")" && pwd)/$(basename "$CHANNEL_FILE")"
+fi
 
 # ------------------------------------------------------------------ helpers
 if [ -t 1 ]; then B=$'\e[1m'; G=$'\e[32m'; Y=$'\e[33m'; R=$'\e[31m'; N=$'\e[0m'; else B=; G=; Y=; R=; N=; fi
@@ -125,12 +133,12 @@ for f in config/reticulum.conf requirements.txt reticore; do
 done
 
 SERIAL_GROUP=dialout; getent group dialout >/dev/null || SERIAL_GROUP=uucp
-if id -nG "$USER" | tr ' ' '\n' | grep -qx "$SERIAL_GROUP"; then
+if id -nG "${USER:-$(id -un)}" | tr ' ' '\n' | grep -qx "$SERIAL_GROUP"; then
   ok "you are in the '$SERIAL_GROUP' group (USB serial access)"
 else
   warn "you are not in the '$SERIAL_GROUP' group: opening the radio will fail with 'Permission denied'."
-  if ask "Add yourself to '$SERIAL_GROUP' (sudo usermod -aG $SERIAL_GROUP $USER)?"; then
-    sudo usermod -aG "$SERIAL_GROUP" "$USER"
+  if ask "Add yourself to '$SERIAL_GROUP' (sudo usermod -aG $SERIAL_GROUP ${USER:-$(id -un)})?"; then
+    sudo usermod -aG "$SERIAL_GROUP" "${USER:-$(id -un)}"
     warn "Done. LOG OUT AND BACK IN (or reboot) before using the radio."
   fi
 fi
@@ -377,6 +385,13 @@ OBSEOF
   else
     ok "existing $CONF_DIR/observer.conf kept"
   fi
+fi
+
+# ------------------------------------------------------------------ 6. private channel
+if [ -n "$CHANNEL_FILE" ]; then
+  step "6. private Reticulum channel"
+  [ -f "$RNS_DIR/config" ] || die "$RNS_DIR/config is missing (installed with --no-reticulum?): cannot join the channel."
+  "$DATA/reticore" channel join --secret "$CHANNEL_FILE" || die "could not join the channel (see above)."
 fi
 
 step "Done — Reticore $RETICORE_VERSION"
