@@ -68,9 +68,17 @@ companion USB firmware 1.18.0, EU/UK Narrow preset (869.618 MHz, SF8, BW 62.5 kH
 ## Install
 
 ```bash
-git clone https://github.com/nlk-leo75/reticore.git      # or: sha256sum -c reticore-0.4.2.zip.sha256
-cd reticore                                          #     unzip reticore-0.4.2.zip && cd reticore-0.4.2
+git clone https://github.com/nlk-leo75/reticore.git
+cd reticore
 ./install.sh                                         # add --channel FILE to join your private channel
+```
+
+Or take the self-contained archive of the [latest release](https://github.com/nlk-leo75/reticore/releases/latest)
+(it also bundles the Smart MeshCore Interface, so the installer needs no extra download):
+
+```bash
+wget https://github.com/nlk-leo75/reticore/releases/latest/download/reticore-0.4.2.zip{,.sha256}
+sha256sum -c reticore-0.4.2.zip.sha256 && unzip reticore-0.4.2.zip && cd reticore-0.4.2 && ./install.sh
 ```
 
 The installer is idempotent: run it again to repair or update; it skips what is already there.
