@@ -108,6 +108,7 @@ class EpiLinkInterface(Interface):
     SENT_MAX = 32
     HELD_MAX, HELD_S = 16, 30.0   # paquets en attente d'un chemin
     ANN_HELD_MAX, ANN_HELD_S = 32, 600.0   # nos annonces en attente de la session d'un pair (au démarrage)
+    PATH_TO_CARD_S = 120.0       # une réponse de chemin à notre demande, au plus 2 min après, est écrite dans la carte
     HS_HELD_S = 120.0             # poignée de main en attente d'un chemin (F1) ; au-delà, la relance suivante redemande
     HELLO_MAX_S = 1800.0          # intervalle maximal des HELLO tant qu'un pair manque (F1)
     STALE_S = 180.0           # silence d'un pair à qui l'on envoie des paquets qui appellent une réponse
@@ -350,10 +351,30 @@ class EpiLinkInterface(Interface):
     def _on_path_response(self, evt) -> None:
         p = evt.payload or {}
         try:
-            self._paths[str(p["pubkey_pre"])[:12]] = (bytes.fromhex(p.get("out_path", "") or ""), int(p.get("out_path_hash_len", 1)) - 1)
+            key = str(p["pubkey_pre"])[:12]
+            self._paths[key] = (bytes.fromhex(p.get("out_path", "") or ""), int(p.get("out_path_hash_len", 1)) - 1)
         except (KeyError, ValueError, TypeError):
             return
+        self._path_to_card(key)
         self._release()
+
+    def _path_to_card(self, key: str) -> None:
+        """Réponse à notre propre demande (moins de 2 min) pour un pair : le chemin est aussi écrit dans la carte, s'il y
+        manque ou diffère. Sinon, après une remise en cause (_suspect efface le chemin du firmware), la carte reste en
+        inondation : la console n'y voit plus de lien et les messages directs de meshcore-open partent inondés. Par la
+        liaison série seulement, aucune émission radio. Un chemin imposé à la main n'est jamais réécrit : on ne touche
+        qu'à la réponse d'une demande d'EpiLink."""
+        if self._clock() - self._discovery_at.get(key, -1e9) > self.PATH_TO_CARD_S:
+            return
+        path, mode = self._paths[key]
+        for peer in self.node.peers:
+            c = self._contact(peer)
+            if c is None or c["public_key"][:12] != key:
+                continue
+            plen = c.get("out_path_len", -1)
+            if plen is None or plen < 0 or c.get("out_path", "") != path.hex() or int(c.get("out_path_hash_mode", 0) or 0) != mode:
+                self._queue_ctl(("setpath", peer, path, mode))
+            return
 
     def _hold(self, peer, raw: bytes) -> None:
         """Paquet pour un pair dont on attend le chemin : gardé 30 s au plus."""
@@ -586,6 +607,17 @@ class EpiLinkInterface(Interface):
 
     async def _send_ctl(self, item) -> None:
         """("hs", msg, pair ou None) : HELLO, INIT ou RESP ; ("conf", pair) : confirmation de session."""
+        if item[0] == "setpath":
+            peer, path, mode = item[1:]
+            c = self._contact(peer)
+            if c is not None:
+                async with self._lock:   # liaison série seulement : aucune émission radio
+                    r = await self._mc.commands.change_contact_path(c, path.hex(), path_hash_mode=mode)
+                if r is not None and r.type != EventType.ERROR:
+                    c.update(out_path=path.hex(), out_path_len=len(path) // (mode + 1), out_path_hash_mode=mode)
+                    RNS.log(f"{self}: chemin vers {peer.name()} écrit dans la carte ("
+                            f"{len(path) // (mode + 1)} saut(s))", RNS.LOG_NOTICE)
+            return
         if item[0] == "reset":
             c = self._contact(item[1])
             if c is not None:
@@ -715,22 +747,28 @@ class EpiLinkInterface(Interface):
 
     HS_NACK_MAX, HS_NACK_GAP_S, HS_RESEND_GAP_S, HS_SENT_TTL_S = 3, 60.0, 30.0, 1800.0
 
-    def _hs_sender(self, parts: dict):
+    def _hs_sender(self, parts: dict, total: int = 0):
         """Pair qui nous envoie ce message de poignée de main, d'après son premier fragment : la clé de l'initiateur
-        dans un INIT, l'identifiant de notre poignée de main dans un RESP. HELLO, ou premier fragment absent : None."""
+        dans un INIT, l'identifiant de notre poignée de main dans un RESP. HELLO : None.
+        Premier fragment perdu : un RESP se reconnaît à sa taille (morceaux pleins × total), et ne peut venir que du
+        seul pair dont on attend un RESP ; sinon None (vu le 07/12 : RESP de C1 jamais complété, INIT renvoyé en entier)."""
         first = parts.get(0, b"")
         if first[:1] == bytes([pq.T_INIT]) and len(first) >= 49:
             return next((p for p in self.node.peers if p.x == first[17:49]), None)
         if first[:1] == bytes([pq.T_RESP]) and len(first) >= 5:
             return next((p for p in self.node.peers if p.pending and p.pending[0] == first[1:5]), None)
-        return None
+        chunk = next((len(v) for i, v in parts.items() if i < total - 1), 0)   # un morceau plein (pas le dernier)
+        if 0 in parts or not chunk or -(-pq.RESP_LEN // chunk) != total or -(-pq.INIT_LEN // chunk) == total:
+            return None
+        waiting = [p for p in self.node.peers if p.pending]
+        return waiting[0] if len(waiting) == 1 else None
 
     def _check_handshake_gaps(self, now: float) -> None:
         """Audit R1 : INIT ou RESP incomplet depuis un moment → accusé négatif listant les fragments manquants, au lieu
         d'attendre que le pair renvoie tout. Au plus 3 par message, espacés d'une minute."""
         quiet = 3 * self.spacing_s * 1.5 + 2 * self._air(RAW_TX_LIMIT) + 5
         for dig, total, parts, missing in list(self._reasm.incomplete(now, quiet)):
-            peer = self._hs_sender(parts)
+            peer = self._hs_sender(parts, total)
             if peer is None or not missing:
                 continue
             n, last = self._hnack_at.get(dig, (0, -1e9))

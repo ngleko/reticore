@@ -44,6 +44,7 @@ class Card:
         self.pub = self.key.public_key().public_bytes_raw()
         self.self_info = {"name": name, "public_key": self.pub.hex(), "radio_sf": 8, "radio_bw": 62.5, "radio_cr": 8}
         self.contacts, self.subs, self.commands, self.resets = {}, {}, self, []
+        self.paths_set = []
         bus.cards.append(self)
 
     def prefix(self):
@@ -111,6 +112,13 @@ class Card:
             self.emit(EventType.PATH_RESPONSE, {"pubkey_pre": dst["public_key"][:12], "out_path": "", "out_path_len": 0,
                                                 "out_path_hash_len": 1})
         return Evt(EventType.MSG_SENT, {"type": 1, "expected_ack": b"\0" * 4, "suggested_timeout": 1000})
+
+    async def change_contact_path(self, dst, path, path_hash_mode=None):
+        """Chemin écrit par la liaison série (la vraie carte l'enregistre aussi parfois d'elle-même ; pas celle-ci)."""
+        self.paths_set.append((dst["public_key"], path, path_hash_mode))
+        self.contacts[dst["public_key"]].update(out_path=path, out_path_len=len(path) // 2 // ((path_hash_mode or 0) + 1),
+                                                out_path_hash_mode=path_hash_mode or 0)
+        return Evt(EventType.OK)
 
     async def reset_path(self, dst):
         self.resets.append(dst["public_key"])
@@ -529,10 +537,17 @@ async def test_stale_paths():
     bus.lose = lambda n, k, w: False                 # le nouveau chemin fonctionne
     await later(both, s=100)
     assert discs("A") == 1 and ca.resets == [cp.pub.hex()]
+    assert ca.paths_set == [(cp.pub.hex(), "", 0)] and ca.contacts[cp.pub.hex()]["out_path_len"] == 0, \
+        "le chemin retrouvé est réécrit dans la carte (console, meshcore-open)"
+    CLOCK[0] += a.PATH_TO_CARD_S + 1                # réponse qui n'est pas la nôtre (chemin imposé à la main ailleurs)
+    a._on_path_response(Evt(EventType.PATH_RESPONSE, {"pubkey_pre": cp.pub.hex()[:12], "out_path": "4a32",
+                                                      "out_path_len": 1, "out_path_hash_len": 2}))
+    await later(both, s=1)
+    assert len(ca.paths_set) == 1, "une réponse qui ne suit pas notre demande ne réécrit jamais la carte"
     p = pkt(0, dp)
     await send(a, p, both)
     assert p in pi.owner.got
-    print("chemin devenu faux (silence) : oublié, redemandé, trafic repris : OK")
+    print("chemin devenu faux (silence) : oublié, redemandé, réécrit dans la carte, trafic repris : OK")
 
     # Pair éteint : au plus une remise en cause toutes les 5 min.
     bus.lose = lambda n, k, w: w == "A" and k == "raw"
@@ -582,6 +597,33 @@ async def test_handshake_nack():
     assert len(lost) == 2 and hnacks == 2 and resent == 2, (len(lost), hnacks, resent)
     assert firsts == 2, f"INIT et RESP envoyés une seule fois en entier ({firsts} premiers fragments)"
     print("poignée de main : fragment perdu → accusé négatif, seul ce fragment renvoyé : OK")
+
+
+async def test_handshake_nack_first_lost():
+    """Régression du 07/12 : le 1er fragment du RESP perdu (celui qui dit de quel pair il vient) → accusé négatif
+    quand même, au lieu de renvoyer tout l'INIT 2, 4, 8 min plus tard."""
+    bus = Bus()
+    ca, cb = Card(bus, "A"), Card(bus, "B")
+    bus.meet()
+    lost = set()
+
+    def lose(n, kind, sender):
+        f = bus.air[n][2]
+        if kind != "raw" or f[0] != pq.T_FRAG or f[pq.FRAG_HEADER - 2] != 0 or f[pq.FRAG_HEADER] != pq.T_RESP:
+            return False
+        if lost:
+            return False
+        lost.add(n)              # le 1er fragment du RESP, perdu une fois
+        return True
+    bus.lose = lose
+    a, b = await node(ca, [cb], pq_fragment_spacing="3"), await node(cb, [ca], pq_fragment_spacing="3")
+    await later([a, b], s=15, times=40)
+    assert lost and sessions_ok([a, b]), "session établie malgré la perte du 1er fragment du RESP"
+    inits = sum(1 for k, _, f in bus.air if k == "raw" and f[0] == pq.T_FRAG and f[pq.FRAG_HEADER - 2] == 0
+                and f[pq.FRAG_HEADER] == pq.T_INIT)
+    hnacks = sum(1 for k, _, f in bus.air if k == "raw" and f[0] == pq.T_HNACK)
+    assert inits == 1 and hnacks == 1, f"INIT envoyé une seule fois ({inits}), un accusé négatif ({hnacks})"
+    print("poignée de main : 1er fragment du RESP perdu → accusé négatif quand même : OK")
 
 
 def chan_kinds(bus, who=None):
@@ -697,6 +739,7 @@ if __name__ == "__main__":
     asyncio.run(test_losses())
     asyncio.run(test_stale_paths())
     asyncio.run(test_handshake_nack())
+    asyncio.run(test_handshake_nack_first_lost())
     asyncio.run(test_no_flooded_handshake())
     asyncio.run(test_private_channel_contacts())
     asyncio.run(test_announce_before_sessions())

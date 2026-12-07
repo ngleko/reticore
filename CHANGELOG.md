@@ -2,6 +2,23 @@
 
 All notable changes to Reticore are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [0.5.5] - 2026-12-07
+
+### Fixed
+- **A path found again is written back to the radio**: when a peer stops answering, EpiLink forgets
+  its path, on the radio too, and asks for a new one. The answer was kept by EpiLink only: the radio
+  stayed without a path, so the supervision console showed the peer with no link and meshcore-open
+  sent its direct messages flooded (seen on the Pi on 07/12, path to C1). EpiLink now writes the new
+  path to the radio too (serial link only, nothing sent on air), only for the answer to its own
+  request (within 2 min): a path set by hand is never overwritten.
+- **Handshake reply with its first fragment lost** (from EpiMesh `d3f13b9`, Abel): the initiator now
+  recognises the incomplete reply by its size and asks for the missing fragments only, instead of
+  starting a whole new handshake.
+- EpiLink synced from EpiMesh `edfc38c` (was `8494845`), with its tests.
+
+### Upgrade
+- No format change: 0.5.5 works with 0.5.3 and 0.5.4 nodes. Upgrade every node to get both fixes.
+
 ## [0.5.4] - 2026-12-07
 
 ### Changed
