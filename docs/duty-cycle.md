@@ -1,4 +1,4 @@
-# Duty cycle: why Reticore caps Reticulum at 6 % (5 % when the radio is shared)
+# Duty cycle: why Reticore caps Reticulum at 8 %
 
 ## The rule
 
@@ -8,7 +8,46 @@ The MeshCore **EU/UK Narrow** preset transmits on 869.618 MHz (BW 62.5 kHz), ins
 transmission per hour, per device, whatever the reason for transmitting (own messages, relayed
 frames, acknowledgements, adverts).
 
-## Why the defaults are not enough
+## How EpiLink counts (Reticore 0.5.0 and later)
+
+EpiLink, the Reticulum interface installed since 0.5.0, does not estimate a bitrate: before every
+frame it computes the **LoRa airtime** of that frame from the radio's own settings (SF, bandwidth,
+coding rate, read from the companion at connection; 16-symbol preamble), and keeps a sliding
+one-hour budget (`duty_cycle`, a fraction of 3600 s). A frame that would exceed the budget waits;
+after sending, EpiLink waits for the end of the transmission before handing the radio the next one.
+
+| Setting | Reticore | Why |
+| --- | --- | --- |
+| `duty_cycle` | **0.08** in both modes (`RETICORE_DUTY_SOLO`, `RETICORE_DUTY_SHARED`) | 10 % is per transmitter: the remaining 2 % cover what EpiLink cannot see on the same radio (firmware ACKs and adverts, the MeshCore app's messages, path discoveries answered by the firmware) |
+
+EpiLink also keeps its own traffic small: raw binary frames (no text encoding, no firmware padding,
+no radio ACK), unicast to the one node concerned, a negative acknowledgement only when a fragment is
+missing, and HELLOs (the only flooded frames) spaced from 5 up to 30 minutes while a peer is absent.
+
+### Lessons of 4 December 2026
+
+During the first EpiLink tests, the Pi's radio (C2) and the rooftop repeater reached about **16 %**
+of an hour. Causes, all fixed: post-quantum handshakes (INIT 1281 bytes, RESP 1141 bytes) were sent
+in the flooded channel when no path was known, so every repeater around re-transmitted them (fixed:
+handshakes only go direct, after a small path discovery; HELLOs back off); rnsd restarts reset the
+in-memory counter; peers that were switched off were retried. The **repeaters' airtime counts against
+them, not against us**: a flooded frame costs every repeater that relays it.
+
+### Still open
+
+- **The counter lives in memory.** Restarting rnsd resets it to zero: do not restart rnsd in a loop
+  (the services wait 60 s before restarting it).
+- A cap driven by the firmware's real counter (`tx_air_secs`, read from the companion) would remove
+  the guesswork; it is planned for after the test phase.
+- **Outside Europe** the rule may differ: set `RETICORE_DUTY_SOLO` / `RETICORE_DUTY_SHARED` to your
+  regulation, never above it.
+
+## History: Reticore 0.1 to 0.4.2 (afit21, Smart MeshCore Interface)
+
+Up to 0.4.2 Reticore used the Smart MeshCore Interface (afit21) and tuned its limiter. This part is
+kept because its hardware measurement is the project's duty-cycle proof.
+
+### Why afit21's defaults were not enough
 
 The Smart MeshCore Interface was developed in the US 915 MHz band, which has no duty-cycle limit.
 Its limiter is, in its author's words, *"a self-imposed courtesy limit, not a regulatory compliance
@@ -25,7 +64,7 @@ guarantee"*. Defaults:
 In simulation, the defaults let a saturating sender occupy 29.6 % (relayed) and 84.2 % (zero hop)
 of an hour: 3 to 8 times the legal limit.
 
-## How the cap was chosen
+### How the 6 % cap was chosen
 
 The interface limits its *own estimate* of airtime. The radio firmware keeps the *real* counter
 (`tx_air_secs`), which also includes what the interface never sees.
@@ -42,7 +81,7 @@ At 6 %, Reticulum may transmit about 216 s per hour: roughly 85 short LXMF messa
 SF8). When the budget is used up, transmissions wait; Reticulum links may time out (observed after
 about 62 s). This is the price of compliance.
 
-## Pitfalls
+### Pitfalls (still true)
 
 - **The counter lives in memory.** Restarting rnsd resets it to zero. Do not restart rnsd repeatedly
   during heavy traffic; before a load test, wait until the last hour of transmission is over.
@@ -52,7 +91,7 @@ about 62 s). This is the price of compliance.
 - **Outside Europe** the rule may differ: set `RETICORE_DUTY_SOLO` / `RETICORE_DUTY_SHARED` to your
   regulation, never above it.
 
-## Verifying
+### Verifying (0.4.x)
 
 The firmware counter is the reference. The Smart MeshCore Interface can record it in packet captures
 (`packet_capture_enabled = yes`); the verdict of a ≥ 75-minute load test must be ≤ 10 % of every

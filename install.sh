@@ -2,8 +2,8 @@
 # Reticore installer — MeshCore + coresplitter + Reticulum on one LoRa radio.
 #
 # Installs, for the current user only (nothing system-wide except packages you approve):
-#   1. Reticulum, LXMF, NomadNet and the Smart MeshCore Interface (pinned versions,
-#      SHA256-checked), with an EU/ETSI-compliant duty-cycle configuration, and the LXMF client
+#   1. Reticulum, LXMF, NomadNet (pinned versions) and EpiLink, the post-quantum Reticulum
+#      interface over MeshCore (epilink/, with the node's key), capped at 8 % airtime, and the LXMF client
 #      fix for fetching messages from a propagation node over LoRa (patches/lxmf_identify_delay.py)
 #   2. meshcore-open (official Linux build of the MeshCore GUI, SHA256-checked)
 #   3. coresplitter (MeshCore companion multiplexer), built from a pinned commit, without BLE
@@ -25,7 +25,7 @@
 #   -h, --help               show this help
 set -euo pipefail
 
-RETICORE_VERSION="0.4.2"
+RETICORE_VERSION="0.5.0"
 
 # ------------------------------------------------------------------ pinned versions
 MO_VERSION="99.0.3"
@@ -33,9 +33,6 @@ MO_URL="https://github.com/zjs81/meshcore-open/releases/download/BETA-${MO_VERSI
 MO_SHA256="f2f3feada6d87083f88a127963d3d97051d198ca58a187b208d47a76c8ea4b3b"
 CS_REPO="https://github.com/ogarcia/coresplitter.git"
 CS_COMMIT="c05c80abb491147c647e1bac29edea594bbb58da"
-SMCI_COMMIT="5038e023fa505beb2285e6a89d5b21ad57e0ccf7"
-SMCI_URL="https://raw.githubusercontent.com/afit21/Reticulum-Smart-MeshCore-Interface/${SMCI_COMMIT}/Interface/SmartMeshCoreInterface.py"
-SMCI_SHA256="e5f150f1d9c4bab4fe1c89b96f78392eb5490b80f4b886e33d4f09efde4125ec"
 RUST_MIN="1.85"
 PY_MIN="3.13"
 
@@ -131,7 +128,7 @@ if [ "${#MISSING[@]}" -gt 0 ]; then
   fi
 fi
 ok "base tools present"
-for f in config/reticulum.conf requirements.txt reticore patches/lxmf_identify_delay.py; do
+for f in config/reticulum.conf requirements.txt reticore patches/lxmf_identify_delay.py epilink/EpiLinkInterface.py epilink/epilink_peers.py pqtunnel/pqtunnel.py; do
   [ -f "$SRC/$f" ] || die "Incomplete Reticore folder: $f is missing next to install.sh."
 done
 
@@ -152,7 +149,7 @@ fi
 
 # ------------------------------------------------------------------ 1. Reticulum
 if [ "$DO_RNS" = 1 ]; then
-  step "1. Reticulum + NomadNet + Smart MeshCore Interface"
+  step "1. Reticulum + NomadNet + EpiLink"
   PY=""
   for c in python3.14 python3.13 python3; do
     command -v "$c" >/dev/null || continue
@@ -179,7 +176,7 @@ for line in open(sys.argv[1]):
         if version(name) != want: bad.append(f"{name} {version(name)} (expected {want})")
 if bad: print("    " + ", ".join(bad)); sys.exit(1)
 EOF
-  ok "rns, lxmf, nomadnet, meshcore installed in $VENV"
+  ok "rns, lxmf, nomadnet, meshcore, cryptography installed in $VENV"
 
   # LXMF client fix (fetching messages from a propagation node over LoRa): the list request is sent
   # 12 s after identify, so that it cannot overtake the 2-fragment identify packet. Re-applied after
@@ -196,56 +193,68 @@ EOF
     [ "$rc" = 0 ] && ok "LXMF client fix not used: $out" || warn "LXMF client fix: $out"
   fi
 
-  # Smart MeshCore Interface: local copy (offline bundle) or pinned upstream commit.
-  SMCI="$SRC/third_party/SmartMeshCoreInterface.py"
-  if [ ! -f "$SMCI" ]; then
-    info "downloading the Smart MeshCore Interface (upstream commit ${SMCI_COMMIT:0:7})…"
-    curl -fsSL --proto '=https' -o "$TMP/SmartMeshCoreInterface.py" "$SMCI_URL"
-    SMCI="$TMP/SmartMeshCoreInterface.py"
+  # EpiLink: the Reticulum interface (raw MeshCore frames, post-quantum sessions per pair of nodes),
+  # shipped in this folder (epilink/, pqtunnel/). Its libraries must offer ML-KEM and raw frames.
+  "$VENV/bin/python" -I -c 'from cryptography.hazmat.primitives.asymmetric import mlkem' 2>/dev/null \
+    || die "the cryptography library in $VENV has no ML-KEM (needs 47 or later; requirements.txt pins it)."
+  "$VENV/bin/python" -I -c 'from meshcore.commands.messaging import MessagingCommands as M; assert M.send_raw_data' 2>/dev/null \
+    || die "the meshcore library in $VENV is too old for EpiLink (send_raw_data)."
+  mkdir -p "$RNS_DIR/interfaces" "$DATA/epilink"
+  for f in epilink/EpiLinkInterface.py epilink/epilink_peers.py pqtunnel/pqtunnel.py; do
+    b="$(basename "$f")"
+    if [ -f "$RNS_DIR/interfaces/$b" ] && ! cmp -s "$SRC/$f" "$RNS_DIR/interfaces/$b"; then backup "$RNS_DIR/interfaces/$b"; fi
+    install -m 600 "$SRC/$f" "$RNS_DIR/interfaces/$b"
+    install -m 644 "$SRC/$f" "$DATA/epilink/$b"   # source for 'reticore service install' and named instances
+  done
+  ok "EpiLink installed in $RNS_DIR/interfaces ($(cat "$SRC/epilink/SOURCE" 2>/dev/null | cut -d, -f1))"
+  # The node's post-quantum key: made once, never copied from another node, kept on reinstall.
+  if [ -f "$RNS_DIR/pqtunnel.key" ]; then
+    ok "EpiLink key kept: $RNS_DIR/pqtunnel.key ($("$VENV/bin/python" -I "$RNS_DIR/interfaces/pqtunnel.py" show "$RNS_DIR/pqtunnel.key" | tail -1))"
+  else
+    "$VENV/bin/python" -I "$RNS_DIR/interfaces/pqtunnel.py" keygen "$RNS_DIR/pqtunnel.key" >/dev/null || die "could not create $RNS_DIR/pqtunnel.key"
+    ok "EpiLink key created: $RNS_DIR/pqtunnel.key ($("$VENV/bin/python" -I "$RNS_DIR/interfaces/pqtunnel.py" show "$RNS_DIR/pqtunnel.key" | tail -1))"
   fi
-  sha_ok "$SMCI" "$SMCI_SHA256" || die "Smart MeshCore Interface: SHA256 mismatch (corrupted or modified file). Not installing."
-  ok "Smart MeshCore Interface verified (SHA256)"
-
-  mkdir -p "$RNS_DIR/interfaces"
-  if [ -f "$RNS_DIR/interfaces/SmartMeshCoreInterface.py" ] && ! cmp -s "$SMCI" "$RNS_DIR/interfaces/SmartMeshCoreInterface.py"; then
-    backup "$RNS_DIR/interfaces/SmartMeshCoreInterface.py"
-  fi
-  install -m 600 "$SMCI" "$RNS_DIR/interfaces/SmartMeshCoreInterface.py"
+  # afit21 (Smart MeshCore Interface), used up to 0.4.2: its block is turned off below; the file is
+  # left in place (harmless once its block is off) so that going back stays possible.
 
   if [ ! -f "$RNS_DIR/config" ]; then
     install -m 600 "$SRC/config/reticulum.conf" "$RNS_DIR/config"
     ok "Reticulum configuration installed: $RNS_DIR/config"
   else
-    # Existing configuration: keep everything, (re)write only our interface block.
+    # Existing configuration: keep everything, write only the EpiLink block, turn afit21 off.
     cp -p "$RNS_DIR/config" "$TMP/config.old"
     "$VENV/bin/python" - "$RNS_DIR/config" "$SRC/config/reticulum.conf" <<'EOF' || die "Could not merge into the existing ~/.reticulum/config."
 import sys
 from RNS.vendor.configobj import ConfigObj
 cur = ConfigObj(sys.argv[1], encoding="utf-8")
 ref = ConfigObj(sys.argv[2], encoding="utf-8")
-name = "Smart MeshCore Interface"
-cur.setdefault("interfaces", {})
-if name not in cur["interfaces"]:
-    cur["interfaces"][name] = {}
-sec = cur["interfaces"][name]
-for k, v in ref["interfaces"][name].items():
-    if k == "port" and k in sec:   # keep the user's serial port if already set
-        continue
-    sec[k] = v
+ifs = cur.setdefault("interfaces", {})
+for name, s in ifs.items():
+    if isinstance(s, dict) and str(s.get("type", "")).strip() == "SmartMeshCoreInterface" and s.get("interface_enabled") != "no":
+        s["interface_enabled"] = "no"
+        print(f"    afit21 block [[{name}]] turned off (EpiLink replaces it)")
+mine = [n for n, s in ifs.items() if isinstance(s, dict) and str(s.get("type", "")).strip() == "EpiLinkInterface"]
+name = mine[0] if mine else "EpiMesh LoRa"
+sec = ifs.setdefault(name, {})
+for k, v in ref["interfaces"]["EpiMesh LoRa"].items():
+    if k in ("type", "interface_enabled", "duty_cycle") or k not in sec:
+        sec[k] = v   # everything else already set stays: radio, peers, key, private channel
 cur.write()
 EOF
     if cmp -s "$TMP/config.old" "$RNS_DIR/config"; then
       ok "existing $RNS_DIR/config already up to date"
     else
       cp -p "$TMP/config.old" "$RNS_DIR/config.before-reticore-$(date +%Y%m%d-%H%M%S)"
-      ok "existing $RNS_DIR/config kept; [[Smart MeshCore Interface]] block updated (backup saved next to it)"
+      ok "existing $RNS_DIR/config kept; EpiLink block written (backup saved next to it)"
     fi
   fi
   chmod 600 "$RNS_DIR/config"
   chmod 700 "$RNS_DIR" "$RNS_DIR/interfaces"
   [ -d "$RNS_DIR/storage" ] && chmod -R go-rwx "$RNS_DIR/storage"
   [ -d "$HOME/.nomadnetwork" ] && chmod -R go-rwx "$HOME/.nomadnetwork"
-  ok "identities protected (700/600); duty cycle capped at 6 % per hour (docs/duty-cycle.md)"
+  ok "identities protected (700/600); EpiLink capped at 8 % airtime per hour (docs/duty-cycle.md)"
+  grep -qE '^\s*pq_peers\s*=\s*\S' "$RNS_DIR/config" \
+    || warn "no other node is authorised yet: reticore peers, then reticore peers add NAME (compare fingerprints in person)"
 fi
 
 # ------------------------------------------------------------------ 2. meshcore-open

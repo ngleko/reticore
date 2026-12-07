@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # reticore — run MeshCore and Reticulum on one LoRa radio, in the right order, and stop cleanly.
+# Reticulum reaches the radio through EpiLink (installed by install.sh): raw MeshCore frames,
+# encrypted per pair of nodes with X25519 + ML-KEM-768 (epilink/README.md).
 #
 # Usage: reticore <mode> [options]
 #
@@ -15,6 +17,11 @@
 #   service install --port DEV [--observe] | service uninstall
 #               run coresplitter, rnsd, lxmd (and the observer) as systemd services; adopts an
 #               existing rnsd/lxmd installation (its user, venv and config are kept). Uses sudo.
+#   peers [list] [--contacts] | peers add NAME|KEY… | peers remove NAME|KEY…
+#               EpiLink's pq_peers: list our radio (key to hand over), the authorised radios and the
+#               candidates (radios seen running EpiLink, not yet authorised); add or remove radios by
+#               contact name or key prefix, in this instance's config or the services' (--service).
+#               Nothing is ever authorised on its own. Restart rnsd afterwards.
 #   channel new --secret FILE [--channel-name NAME]
 #               create a private Reticulum channel: writes FILE (name + random secret, mode 600)
 #               to hand over in person to the other members
@@ -33,21 +40,22 @@
 #   --port-meshcore N     coresplitter port for the MeshCore app (default 5000)
 #   --port-reticulum N    coresplitter port for rnsd (default 5001)
 #   --observe             also run a passive packet observer on the same radio, publishing what it
-#                         receives to a MeshCore MQTT broker (Beacon, CoreScope, your own
-#                         dashboard…); needs install.sh --with-observer, see observer.conf
+#                         receives to a MeshCore MQTT broker (the team's supervision console,
+#                         your own dashboard…); needs install.sh --with-observer, see observer.conf
 #   --port-observer N     coresplitter port for the observer (default: --port-reticulum + 1)
 #   --rns-config DIR      Reticulum config directory (default ~/.reticulum, ~/.reticulum-NAME)
 #   --secret FILE         channel file (reticore channel new/join); never the secret itself
 #   --channel-name NAME   channel label shown in MeshCore apps (default: from the file, or the
 #                         current one, or RNS-PRIVATE); only the secret has to match between nodes
-#   --service             channel join/leave/status on the services' config (uses sudo)
+#   --service             channel / peers on the services' config (uses sudo)
+#   --contacts            peers list: also the radio's companion contacts
 #   -h, --help            this help        --version  print the version
 #
 # Quitting the app (meshcore-open or NomadNet) or pressing Ctrl+C stops everything this
 # reticore started, rnsd included, so that no transmission stays queued. Logs: ~/.local/state/reticore/
 set -uo pipefail
 umask 077
-RETICORE_VERSION="0.4.2"
+RETICORE_VERSION="0.5.0"
 
 # ------------------------------------------------------------------ configuration
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/reticore"
@@ -64,9 +72,11 @@ CS_BIN="${RETICORE_CORESPLITTER:-$DATA/bin/coresplitter}"
 STATE_ROOT="${XDG_STATE_HOME:-$HOME/.local/state}/reticore"
 # coresplitter has NO authentication: it must only listen on loopback (docs/security.md).
 SPLITTER_HOST="${RETICORE_SPLITTER_HOST:-127.0.0.1}"
-# Duty-cycle caps (ETSI EN 300 220, 10 %/hour/device; docs/duty-cycle.md)
-DUTY_SOLO="${RETICORE_DUTY_SOLO:-0.06}"       # Reticulum alone on the radio
-DUTY_SHARED="${RETICORE_DUTY_SHARED:-0.05}"   # radio shared with the MeshCore app
+# Duty-cycle caps (ETSI EN 300 220, 10 %/hour/device). EpiLink counts the real LoRa airtime of each
+# frame (not an estimated bitrate as afit21 did), so the cap is 8 % in both modes (docs/duty-cycle.md).
+DUTY_SOLO="${RETICORE_DUTY_SOLO:-0.08}"       # Reticulum alone on the radio
+DUTY_SHARED="${RETICORE_DUTY_SHARED:-0.08}"   # radio shared with the MeshCore app
+EPILINK_BLOCK="EpiMesh LoRa"                  # the one radio interface of the Reticulum config
 
 if [ -t 1 ]; then B=$'\e[1m'; G=$'\e[32m'; Y=$'\e[33m'; R=$'\e[31m'; N=$'\e[0m'; else B=; G=; Y=; R=; N=; fi
 TAG="reticore"
@@ -74,13 +84,15 @@ info() { printf '%s[%s]%s %s\n' "$B" "$TAG" "$N" "$*"; }
 ok()   { printf '%s[%s] ✔ %s%s\n' "$G" "$TAG" "$*" "$N"; }
 warn() { printf '%s[%s] ⚠ %s%s\n' "$Y" "$TAG" "$*" "$N" >&2; }
 die()  { printf '%s[%s] ✘ %s%s\n' "$R" "$TAG" "$*" "$N" >&2; exit 1; }
-usage() { sed -n '2,48p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,/^set -uo/{/^#/p}' "$0" | sed 's/^# \{0,1\}//'; }   # the whole header comment
 
 # ------------------------------------------------------------------ arguments
 ORIG_ARGS=("$@")
 MODE="${1:-}"; [ $# -gt 0 ] && shift
-SUBMODE=""; if [ "$MODE" = service ] || [ "$MODE" = logs ] || [ "$MODE" = channel ]; then SUBMODE="${1:-}"; [ $# -gt 0 ] && shift; fi
-PORT=""; HEADLESS=0; NAME=""; OBSERVE=0; RNS_DIR_OPT=""; CH_FILE=""; CH_NAME=""; CH_SERVICE=0
+SUBMODE=""; if [ "$MODE" = service ] || [ "$MODE" = logs ] || [ "$MODE" = channel ] || [ "$MODE" = peers ]; then
+  if [ "$MODE" != peers ] || [[ "${1:-}" != -* ]]; then SUBMODE="${1:-}"; [ $# -gt 0 ] && shift; fi
+fi
+PEER_ARGS=(); CONTACTS=0; PORT=""; HEADLESS=0; NAME=""; OBSERVE=0; RNS_DIR_OPT=""; CH_FILE=""; CH_NAME=""; CH_SERVICE=0
 PORT_APP=""; PORT_RNS=""; PORT_OBS=""; SVC_USER_OPT=""; SVC_VENV_OPT=""; SVC_LXMD_OPT=""; SVC_DRYRUN=""
 num() { [[ "$2" =~ ^[0-9]+$ ]] && [ "$2" -ge 1024 ] && [ "$2" -le 65535 ] || die "$1 needs a port number between 1024 and 65535 (got '$2')."; }
 while [ $# -gt 0 ]; do
@@ -97,12 +109,14 @@ while [ $# -gt 0 ]; do
     --secret) CH_FILE="${2:?--secret needs a channel file (reticore channel new --secret FILE)}"; shift 2 ;;
     --channel-name) CH_NAME="${2:?--channel-name needs a name}"; shift 2 ;;
     --service) CH_SERVICE=1; shift ;;
+    --contacts) CONTACTS=1; shift ;;
     --service-user) SVC_USER_OPT="${2:?}"; shift 2 ;;
     --service-venv) SVC_VENV_OPT="${2:?}"; shift 2 ;;
     --lxmd-config) SVC_LXMD_OPT="${2:?}"; shift 2 ;;
     --dry-run) SVC_DRYRUN="${2:?--dry-run needs an empty test directory}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
-    *) die "unknown argument: $1 (reticore --help)" ;;
+    -*) die "unknown argument: $1 (reticore --help)" ;;
+    *) [ "$MODE" = peers ] || die "unknown argument: $1 (reticore --help)"; PEER_ARGS+=("$1"); shift ;;
   esac
 done
 
@@ -250,8 +264,9 @@ EOF
 need_reticulum() {
   "$PY" -c 'import RNS, LXMF, nomadnet' 2>/dev/null || die "Reticulum/NomadNet not found in $VENV: run install.sh first."
   [ -z "$NAME" ] || [ -n "$RNS_DIR_OPT" ] || make_instance_config
-  [ -f "$RNS_CONFIG" ] && [ -f "$RNS_DIR/interfaces/SmartMeshCoreInterface.py" ] \
-    || die "Reticulum configuration missing ($RNS_DIR): run install.sh first."
+  [ -f "$RNS_CONFIG" ] || die "Reticulum configuration missing ($RNS_DIR): run install.sh first."
+  [ -f "$RNS_DIR/interfaces/EpiLinkInterface.py" ] && [ -f "$RNS_DIR/interfaces/pqtunnel.py" ] \
+    || die "EpiLink is not installed in $RNS_DIR/interfaces: run install.sh first (Reticore 0.5.0 or later)."
   # Two rnsd with the same instance_name would attach to each other instead of running apart.
   if [ "$(realpath -m "$RNS_DIR")" != "$(realpath -m "$HOME/.reticulum")" ]; then
     local mine theirs
@@ -268,13 +283,21 @@ make_instance_config() {
   [ -f "$RNS_CONFIG" ] && return 0
   [ -f "$HOME/.reticulum/config" ] || die "~/.reticulum/config missing: run install.sh first."
   mkdir -p "$RNS_DIR/interfaces"; chmod 700 "$RNS_DIR" "$RNS_DIR/interfaces"
-  install -m 600 "$HOME/.reticulum/interfaces/SmartMeshCoreInterface.py" "$RNS_DIR/interfaces/"
-  "$PY" - "$HOME/.reticulum/config" "$RNS_CONFIG" "reticore-$NAME" <<'EOF' || die "Could not create $RNS_CONFIG."
+  local f; for f in EpiLinkInterface.py pqtunnel.py epilink_peers.py; do
+    [ -f "$HOME/.reticulum/interfaces/$f" ] || die "$f missing from ~/.reticulum/interfaces: run install.sh first."
+    install -m 600 "$HOME/.reticulum/interfaces/$f" "$RNS_DIR/interfaces/"
+  done
+  # A second radio is another node: its own post-quantum key, never a copy of the first one.
+  "$PY" -I "$RNS_DIR/interfaces/pqtunnel.py" keygen "$RNS_DIR/pqtunnel.key" >/dev/null || die "Could not create $RNS_DIR/pqtunnel.key."
+  "$PY" - "$HOME/.reticulum/config" "$RNS_CONFIG" "reticore-$NAME" "$RNS_DIR/pqtunnel.key" <<'EOF' || die "Could not create $RNS_CONFIG."
 import sys
 from RNS.vendor.configobj import ConfigObj
 c = ConfigObj(sys.argv[1], encoding="utf-8")
 c.filename = sys.argv[2]
 c.setdefault("reticulum", {})["instance_name"] = sys.argv[3]
+for s in c.get("interfaces", {}).values():
+    if isinstance(s, dict) and str(s.get("type", "")).strip() == "EpiLinkInterface":
+        s["pq_key"] = sys.argv[4]
 c.write()
 EOF
   chmod 600 "$RNS_CONFIG"
@@ -369,32 +392,54 @@ EOF
   esac
 }
 
-# Rewrites the [[Smart MeshCore Interface]] block of the Reticulum config (comments kept).
-set_reticulum() {  # set_reticulum serial /dev/ttyUSB0 CAP | set_reticulum tcp 5001 CAP
-  local transport="$1" target="$2" cap="$3"
-  "$PY" - "$RNS_CONFIG" "$transport" "$target" "$cap" "$SPLITTER_HOST" <<'EOF' || die "Could not update $RNS_CONFIG ([[Smart MeshCore Interface]] block missing?)."
-import sys
+# Writes the [[EpiMesh LoRa]] block (type EpiLinkInterface) of a Reticulum config, comments kept,
+# and turns off any afit21 block left over: two interfaces must never drive the same radio.
+# epilink_config PYTHON CONFIG serial|tcp PORT_OR_TCPPORT CAP [HOST]
+epilink_config() {
+  "$1" - "$2" "$3" "$4" "$5" "${6:-127.0.0.1}" <<'EOF'
+import os, sys
 from RNS.vendor.configobj import ConfigObj
 path, transport, target, cap, host = sys.argv[1:6]
 c = ConfigObj(path, encoding="utf-8")
-s = c["interfaces"]["Smart MeshCore Interface"]
+ifs = c.setdefault("interfaces", {})
+for name, s in ifs.items():
+    if isinstance(s, dict) and str(s.get("type", "")).strip() == "SmartMeshCoreInterface" and s.get("interface_enabled") != "no":
+        s["interface_enabled"] = "no"
+        print(f"    afit21 block [[{name}]] turned off (EpiLink replaces it)")
+mine = [s for s in ifs.values() if isinstance(s, dict) and str(s.get("type", "")).strip() == "EpiLinkInterface"]
+if not mine:
+    ifs["EpiMesh LoRa"] = {}
+    mine = [ifs["EpiMesh LoRa"]]
+    print("    new [[EpiMesh LoRa]] block (EpiLinkInterface)")
+s = mine[0]
+s["type"] = "EpiLinkInterface"
 s["interface_enabled"] = "yes"
 s["transport"] = transport
 if transport == "serial":
     s["port"] = target
+    s["baudrate"] = s.get("baudrate", "115200")
+    s.pop("host", None); s.pop("tcp_port", None)
 else:
     s["host"] = host
     s["tcp_port"] = target
-s["duty_cycle_enabled"] = "yes"
-s["duty_cycle_window"] = "3600"
-s["duty_cycle_max_fraction"] = cap
-s["duty_cycle_max_fraction_zero_hop"] = cap
-s["duty_cycle_exempt_handshake"] = "no"
+    s.pop("port", None)
+s["duty_cycle"] = cap
+s.setdefault("pq_key", os.path.join(os.path.dirname(os.path.abspath(path)), "pqtunnel.key"))
+s.setdefault("pq_peers", "")
+s.setdefault("ingress_control", "yes")
+s.setdefault("announce_rate_target", "600")
 c.write()
+if not str(s.get("pq_peers", "")).strip(" ,"):
+    print("WARNING: pq_peers is empty: list the MeshCore public keys of the other nodes' radios (epilink/README.md)", file=sys.stderr)
 EOF
+}
+
+set_reticulum() {  # set_reticulum serial /dev/ttyUSB0 CAP | set_reticulum tcp 5001 CAP
+  local transport="$1" target="$2" cap="$3"
+  epilink_config "$PY" "$RNS_CONFIG" "$transport" "$target" "$cap" "$SPLITTER_HOST" || die "Could not update $RNS_CONFIG."
   chmod 600 "$RNS_CONFIG"
-  if [ "$transport" = serial ]; then info "Reticulum ($RNS_DIR): radio $target over USB, duty-cycle cap $cap"
-  else info "Reticulum ($RNS_DIR): through coresplitter $SPLITTER_HOST:$target, duty-cycle cap $cap (shared radio)"; fi
+  if [ "$transport" = serial ]; then info "Reticulum ($RNS_DIR): EpiLink on radio $target over USB, duty-cycle cap $cap"
+  else info "Reticulum ($RNS_DIR): EpiLink through coresplitter $SPLITTER_HOST:$target, duty-cycle cap $cap (shared radio)"; fi
 }
 
 # ------------------------------------------------------------------ components
@@ -461,16 +506,16 @@ start_rnsd() {
   warn "rnsd did not confirm its start within 30 s: see $STATE/rnsd.log"
 }
 
-wait_interface_online() {  # best effort: report when the Smart interface talks to the radio
+wait_interface_online() {  # best effort: report when EpiLink talks to the radio
   local from="$1"
   for _ in $(seq 1 40); do
-    local line; line="$(tail -n +"$from" "$STATE/rnsd.log" | grep -m1 -E 'SmartMeshCoreInterface.*: online \(bitrate=')"
+    local line; line="$(tail -n +"$from" "$STATE/rnsd.log" | grep -m1 -E 'EpiLinkInterface\[.*\]: en ligne')"
     if [ -n "$line" ]; then
-      ok "Smart MeshCore Interface online: $(sed -E 's/.*: online \((bitrate=[0-9]+bps).*/\1/' <<<"$line")"; return 0
+      ok "EpiLink online: $(sed -E 's/.*: en ligne, //' <<<"$line")"; return 0
     fi
     sleep 0.5
   done
-  warn "the Smart MeshCore Interface is not online yet (it keeps retrying): see $STATE/rnsd.log"
+  warn "EpiLink is not online yet (it keeps retrying): see $STATE/rnsd.log"
 }
 
 # Passive MeshCore observer (meshcore-packet-capture) on the coresplitter observer port. It never
@@ -489,10 +534,10 @@ start_observer() {
   start_bg observer bash -c '
     trap "kill \$c 2>/dev/null; exit 0" TERM INT
     while :; do
-      "$1" "$2" "$3" "$4" "$5" & c=$!; wait $c
+      "$1" "$2" "$3" "$4" "$5" "$6" & c=$!; wait $c
       echo "[reticore] observer exited ($?): restarting in 10 s"
       sleep 10 & c=$!; wait $c
-    done' _ "$STATE/observer-run" "$OBS_VENV/bin/python" "$toml" "$SPLITTER_HOST" "$PORT_OBS"
+    done' _ "$STATE/observer-run" "$OBS_VENV/bin/python" "$toml" "$SPLITTER_HOST" "$PORT_OBS" "${OBS_BROKER_PORT:-8883}"
   for _ in $(seq 1 40); do
     alive observer || { tail -n 15 "$STATE/observer.log" >&2; die "the observer exited (log above)."; }
     grep -q "Connected to MQTT broker" "$STATE/observer.log" 2>/dev/null && { ok "observer connected to the MQTT broker $OBS_BROKER_HOST:${OBS_BROKER_PORT:-8883} (IATA $OBS_IATA)"; return; }
@@ -509,11 +554,14 @@ start_observer() {
 # and stops it after RETICORE_OBS_GRACE seconds without one (default 180); the caller restarts it
 # (the loop of start_observer, or systemd with Restart=always). Exit status 75 = stopped by the
 # watchdog. Without 'ss' (iproute2) the observer runs unwatched, with a warning.
+# Since 0.5.0 it also checks the link to the MQTT broker (5th argument: the broker port): started
+# before its broker was ready (Pi boot, 04/12), the observer never retried and published nothing
+# for 1 h 20 while looking healthy. The broker connection is found by the observer's own pid.
 write_observer_runner() {  # write_observer_runner FILE
   cat > "$1" <<'RUNNER'
 #!/usr/bin/env bash
-# Written by reticore. Usage: observer-run PYTHON TOML HOST PORT
-py="$1" toml="$2" host="$3" port="$4"
+# Written by reticore. Usage: observer-run PYTHON TOML HOST PORT [BROKER_PORT]
+py="$1" toml="$2" host="$3" port="$4" bport="${5:-}"
 grace="${RETICORE_OBS_GRACE:-180}" step="${RETICORE_OBS_STEP:-30}"
 # Run from the folder of the TOML (private state folder, or /etc/reticore for the service), never
 # from the caller's folder: meshcore-packet-capture reads a .env file from its current folder, and
@@ -525,7 +573,7 @@ if ! command -v ss >/dev/null 2>&1; then
   echo "[reticore] observer watchdog: 'ss' (iproute2) not found, running unwatched"
   wait "$c"; exit $?
 fi
-lost=0
+lost=0 blost=0
 while kill -0 "$c" 2>/dev/null; do
   sleep "$step" & wait $!
   kill -0 "$c" 2>/dev/null || break
@@ -535,6 +583,16 @@ while kill -0 "$c" 2>/dev/null; do
     lost=$((lost + step))
     if [ "$lost" -ge "$grace" ]; then
       echo "[reticore] observer watchdog: no link to coresplitter $host:$port for $lost s, stopping the observer"
+      kill "$c" 2>/dev/null; wait "$c"; exit 75
+    fi
+  fi
+  [ -n "$bport" ] || continue
+  if ss -Htnp state established "( dport = :$bport )" 2>/dev/null | grep -q "pid=$c,"; then
+    blost=0
+  else
+    blost=$((blost + step))
+    if [ "$blost" -ge "$grace" ]; then
+      echo "[reticore] observer watchdog: no link to the MQTT broker (port $bport) for $blost s, stopping the observer"
       kill "$c" 2>/dev/null; wait "$c"; exit 75
     fi
   fi
@@ -629,7 +687,21 @@ status_instance() {  # status_instance NAME
     local p; for p in $I_APP $I_RNS $I_OBS; do listening "$p" && info "port $p: listening"; done
     local radio; radio="$(sed -n 's/^RADIO=//p' "$STATE/instance.env" 2>/dev/null)"; [ -n "$radio" ] && info "radio: $radio"
   fi
-  [ -f "$RNS_CONFIG" ] && info "Reticulum: $(grep -E '^\s*(transport|port|tcp_port|duty_cycle_max_fraction|channel_name) *=' "$RNS_CONFIG" | tr -s ' ' | tr '\n' ' ')"
+  [ -f "$RNS_CONFIG" ] && info "Reticulum: $("$PY" -I - "$RNS_CONFIG" 2>/dev/null <<'EOF' || echo "(config unreadable: $RNS_CONFIG)"
+import sys
+from RNS.vendor.configobj import ConfigObj
+c = ConfigObj(sys.argv[1], encoding="utf-8")
+for n, s in c.get("interfaces", {}).items():
+    if isinstance(s, dict) and str(s.get("type", "")).strip() == "EpiLinkInterface" and s.get("interface_enabled", "yes") != "no":
+        where = f"{s.get('host', '127.0.0.1')}:{s.get('tcp_port')}" if s.get("transport") == "tcp" else s.get("port")
+        peers = s.get("pq_peers") or []
+        peers = peers if isinstance(peers, list) else [p for p in str(peers).split(",") if p.strip()]
+        print(f"EpiLink [[{n}]] {s.get('transport')} {where}, duty cycle {s.get('duty_cycle')}, {len(peers)} peer(s), channel {s.get('channel_name', 'EpiLink')}")
+        break
+else:
+    print("no active EpiLink block")
+EOF
+)"
 }
 
 # ------------------------------------------------------------------ service mode (Raspberry Pi, servers)
@@ -837,7 +909,7 @@ After=reticore-coresplitter.service
 [Service]
 User=$user
 Group=$user
-ExecStart=$obsvenv/bin/reticore-observer-run $obsvenv/bin/python3 /etc/reticore/observer.toml $SPLITTER_HOST $PORT_OBS
+ExecStart=$obsvenv/bin/reticore-observer-run $obsvenv/bin/python3 /etc/reticore/observer.toml $SPLITTER_HOST $PORT_OBS ${OBS_BROKER_PORT:-8883}
 UMask=0077
 Restart=always
 RestartSec=10
@@ -858,21 +930,25 @@ EOF
   [ -f "$cfg" ] || die "$cfg not found."
   cp -p "$cfg" "$cfg.before-reticore-$(date +%Y%m%d-%H%M%S)"
   local py="$venv/bin/python3"; [ -x "$py" ] || py="$PY"
-  "$py" - "$cfg" "$PORT_RNS" "$DUTY_SHARED" <<'EOF' || die "Could not update $cfg."
-import sys
-from RNS.vendor.configobj import ConfigObj
-path, port, cap = sys.argv[1:4]
-c = ConfigObj(path, encoding="utf-8")
-s = c.setdefault("interfaces", {}).setdefault("Smart MeshCore Interface", {})
-s.setdefault("type", "SmartMeshCoreInterface")
-for k, v in {"interface_enabled": "yes", "transport": "tcp", "host": "127.0.0.1", "tcp_port": port,
-             "duty_cycle_enabled": "yes", "duty_cycle_window": "3600", "duty_cycle_max_fraction": cap,
-             "duty_cycle_max_fraction_zero_hop": cap, "duty_cycle_exempt_handshake": "no",
-             "duty_cycle_estimate_bitrate": "250"}.items():
-    s[k] = v
-c.write()
-EOF
-  ok "Reticulum: interface through coresplitter 127.0.0.1:$PORT_RNS, duty cycle $DUTY_SHARED/hour (backup next to $rnsdir/config)"
+  epilink_config "$py" "$cfg" tcp "$PORT_RNS" "$DUTY_SHARED" 127.0.0.1 || die "Could not update $cfg."
+  ok "Reticulum: EpiLink through coresplitter 127.0.0.1:$PORT_RNS, duty cycle $DUTY_SHARED/hour (backup next to $rnsdir/config)"
+  # EpiLink for the service user: the files installed by install.sh, and the node's own key (made
+  # once, never copied from another node). A newer EpiLink replaces the old one, which is kept.
+  [ -f "$DATA/epilink/EpiLinkInterface.py" ] || die "$DATA/epilink missing: run ./install.sh first (Reticore 0.5.0 or later)."
+  mkdir -p "$R$rnsdir/interfaces"
+  local f; for f in EpiLinkInterface.py pqtunnel.py epilink_peers.py; do
+    if [ -f "$R$rnsdir/interfaces/$f" ] && ! cmp -s "$DATA/epilink/$f" "$R$rnsdir/interfaces/$f"; then
+      cp -p "$R$rnsdir/interfaces/$f" "$R$rnsdir/interfaces/$f.before-reticore-$(date +%Y%m%d-%H%M%S)"
+    fi
+    install -m 644 "$DATA/epilink/$f" "$R$rnsdir/interfaces/$f"
+  done
+  if [ -f "$R$rnsdir/pqtunnel.key" ]; then
+    ok "EpiLink installed for $user; existing key kept: $("$py" -I "$R$rnsdir/interfaces/pqtunnel.py" show "$R$rnsdir/pqtunnel.key" 2>/dev/null | tail -1)"
+  else
+    "$py" -I "$R$rnsdir/interfaces/pqtunnel.py" keygen "$R$rnsdir/pqtunnel.key" >/dev/null || die "Could not create $rnsdir/pqtunnel.key."
+    ok "EpiLink installed for $user; new node key: $("$py" -I "$R$rnsdir/interfaces/pqtunnel.py" show "$R$rnsdir/pqtunnel.key" 2>/dev/null | tail -1)"
+    info "authorise the other nodes' radios: reticore peers --service, then reticore peers add NAME --service"
+  fi
 
   # lxmd: an empty ratchet file stops it at every start (seen on 2026-11-30): remove empty ones,
   # lxmd recreates them. Keep accepted propagated messages small for LoRa (docs/duty-cycle.md).
@@ -919,9 +995,9 @@ svc_uninstall() {
 }
 
 # ------------------------------------------------------------------ private channel
-# The Smart MeshCore Interface carries Reticulum in a MeshCore group channel. Without a secret it
-# uses a public default key: anyone can then read our node names and see that we run Reticulum
-# (docs/security.md). A private channel is a shared 16-byte secret; the channel name is only a
+# EpiLink sends its HELLOs (public, signed by the radio) in a MeshCore group channel; Reticulum
+# traffic itself goes in raw frames, encrypted per pair of nodes. With EpiLink's default secret,
+# anyone can see which radios run EpiLink; a private channel hides that from outsiders. A private channel is a shared 16-byte secret; the channel name is only a
 # local label. The channel file holds both:
 #     name = MY-GROUP
 #     secret = 32 hexadecimal characters
@@ -965,13 +1041,13 @@ path, action = sys.argv[1], sys.argv[2]
 name = sys.argv[3] if len(sys.argv) > 3 else ""
 c = ConfigObj(path, encoding="utf-8")
 secs = [s for s in c.get("interfaces", {}).values()
-        if isinstance(s, dict) and str(s.get("type", "")).strip() == "SmartMeshCoreInterface"]
+        if isinstance(s, dict) and str(s.get("type", "")).strip() == "EpiLinkInterface"]
 if not secs:
-    sys.exit(f"{path}: no SmartMeshCoreInterface in [interfaces]")
+    sys.exit(f"{path}: no EpiLinkInterface in [interfaces] (start reticore once, or see epilink/README.md)")
 if action == "show":
     for s in secs:
         sec = s.get("channel_secret")
-        print(f"{s.get('channel_name', 'RNSTunnel')}|{sec or ''}")
+        print(f"{s.get('channel_name', 'EpiLink')}|{sec or ''}")
     sys.exit(0)
 for s in secs:
     if action == "join":
@@ -1029,7 +1105,7 @@ channel_cmd() {
       cur="$(ch_edit "$CH_CFG" show | head -1)" || die "could not read $CH_CFG"
       cur_name="${cur%%|*}"
       label="${CH_NAME:-${CH_FILE_NAME:-}}"
-      [ -z "$label" ] && { [ "$cur_name" != RNSTunnel ] && label="$cur_name" || label="RNS-PRIVATE"; }
+      [ -z "$label" ] && { [ "$cur_name" != EpiLink ] && label="$cur_name" || label="RNS-PRIVATE"; }
       ch_valid_name "$label"
       cp -p "$CH_CFG" "$CH_CFG.before-channel-$(date +%Y%m%d-%H%M%S)"
       ch_edit "$CH_CFG" join "$label" 3<<<"$CH_SECRET" || die "could not update $CH_CFG (backup kept next to it)."
@@ -1043,7 +1119,7 @@ channel_cmd() {
       cp -p "$CH_CFG" "$CH_CFG.before-channel-$(date +%Y%m%d-%H%M%S)"
       ch_edit "$CH_CFG" leave || die "could not update $CH_CFG (backup kept next to it)."
       chmod 600 "$CH_CFG" "$CH_CFG".before-channel-* 2>/dev/null || true
-      warn "back to the PUBLIC default channel in $CH_CFG: anyone can read your node names and see Reticulum traffic."
+      warn "back to EpiLink's default channel in $CH_CFG: anyone can see which radios run EpiLink (Reticulum traffic stays encrypted)."
       ch_restart_hint
       ;;
     status|"")
@@ -1054,6 +1130,32 @@ channel_cmd() {
       else ok "$CH_CFG: private channel '$cur_name', channel hash $(printf '%s' "$cur_secret" | ch_check_code)"; fi
       ;;
     *) die "reticore channel new | join | leave | status (reticore --help)" ;;
+  esac
+}
+
+# ------------------------------------------------------------------ EpiLink peers
+# pq_peers lists the radios EpiLink opens a session with. epilink_peers.py (installed next to EpiLink)
+# reads the radio's contacts from the coresplitter cache and the candidates EpiLink noted (radios that
+# send HELLOs signed by themselves), and edits pq_peers by name or key prefix. Read-only on the radio.
+peers_cmd() {
+  local py="$PY" tool cache
+  case "${SUBMODE:-list}" in list|add|remove) ;; *) die "reticore peers [list] | add NAME|KEY… | remove NAME|KEY… (reticore --help)" ;; esac
+  # On a service node (Raspberry Pi) where EpiLink is not installed for this user, the services' config is meant.
+  if [ "$CH_SERVICE" = 0 ] && service_mode && [ ! -f "$RNS_DIR/interfaces/epilink_peers.py" ]; then CH_SERVICE=1; info "service node: using the services' Reticulum config (--service)"; fi
+  if [ "$CH_SERVICE" = 1 ]; then
+    ch_target   # re-executes with sudo: the services' config belongs to their user
+    py="$SVC_VENV/bin/python3"; tool="$SVC_RNS_DIR/interfaces/epilink_peers.py"; cache="$(dirname "$SVC_RNS_DIR")/coresplitter/state.db"
+  else
+    CH_CFG="$RNS_CONFIG"; tool="$RNS_DIR/interfaces/epilink_peers.py"; cache="$CS_DATA/state.db"
+    [ -f "$CH_CFG" ] || die "$CH_CFG not found: start this instance once (reticore all)."
+  fi
+  [ -f "$tool" ] || die "epilink_peers.py missing from $(dirname "$tool"): run install.sh (services: reticore service install)."
+  local extra=(); [ "$CONTACTS" = 1 ] && extra+=(--contacts)
+  "$py" -I "$tool" "${SUBMODE:-list}" "${PEER_ARGS[@]}" --config "$CH_CFG" --cache "$cache" "${extra[@]}" || exit 1
+  case "$SUBMODE" in add|remove)
+    if [ "$CH_SERVICE" = 1 ]; then info "apply it now: reticore restart"
+    elif alive rnsd; then warn "rnsd is running${NAME:+ for instance $NAME}: restart it to apply (reticore stop${NAME:+ --name $NAME}, then start again)."
+    else info "it is used at the next start of rnsd."; fi ;;
   esac
 }
 
@@ -1174,6 +1276,7 @@ case "$MODE" in
     ;;
 
   channel) channel_cmd ;;
+  peers) peers_cmd ;;
 
   --version|version) echo "reticore $RETICORE_VERSION" ;;
   -h|--help|help|"") usage ;;

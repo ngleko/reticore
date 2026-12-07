@@ -9,17 +9,19 @@ companion radio (for example a Heltec V3 over USB) serves two networks at once:
 | --- | --- | --- |
 | Community mesh messaging | [MeshCore](https://github.com/meshcore-dev/MeshCore) + [meshcore-open](https://github.com/zjs81/meshcore-open) | Chat with the local MeshCore community, channels, repeater administration |
 | Radio sharing | [coresplitter](https://github.com/ogarcia/coresplitter) | Lets several programs use one companion radio at the same time |
-| End-to-end encrypted transport | [Reticulum](https://reticulum.network) + [Smart MeshCore Interface](https://github.com/afit21/Reticulum-Smart-MeshCore-Interface) + [NomadNet](https://github.com/markqvist/NomadNet) | Reticulum / LXMF messaging tunnelled through the MeshCore mesh; repeaters relay it without being able to read it |
+| End-to-end encrypted transport | [Reticulum](https://reticulum.network) + [NomadNet](https://github.com/markqvist/NomadNet) | Reticulum / LXMF messaging carried by the MeshCore mesh; repeaters relay it without being able to read it |
+| Radio link for Reticulum | **EpiLink** (in this repository, `epilink/`) | Reticulum packets in raw MeshCore frames, encrypted per pair of nodes with a hybrid post-quantum key exchange (X25519 + ML-KEM-768) |
 
-Reticore does **not** reimplement any of them. It adds what is missing to make them work
+Reticore does **not** reimplement the first three. It adds what is missing to make them work
 together reliably:
 
 - an **installer** that pins every version, checks every download against a SHA256 sum,
   and installs everything in your home directory;
 - a **`reticore` command** that starts the pieces in the right order, waits for each one to be
   ready, and stops everything cleanly;
-- an **EU-compliant duty-cycle configuration** for the Smart MeshCore Interface (its defaults
-  are tuned for the US 915 MHz band, where there is no duty-cycle limit);
+- **EpiLink**, the Reticulum interface over MeshCore: one session per pair of nodes, authenticated
+  by each node's radio, raw binary frames (nothing shows in the MeshCore app), unicast to the one
+  node concerned, and an **EU-compliant duty-cycle cap** computed from the real LoRa airtime;
 - **secure defaults**: coresplitter only listens on `127.0.0.1`, identities are private (700/600);
 - **several radios on one computer** (`--name`, chosen ports) and an optional **passive observer**
   for a private supervision server reading a MeshCore MQTT broker (`--observe`).
@@ -31,8 +33,8 @@ together reliably:
  │        │ TCP 127.0.0.1:5000        │ shared instance  │
  │        ▼                           ▼                  │
  │  ┌──────────────┐  TCP 5001  ┌───────────────────────┐│
- │  │ coresplitter │◄───────────│ rnsd + Smart MeshCore ││
- │  └──────┬───────┘            │ Interface (duty cycle)││
+ │  │ coresplitter │◄───────────│ rnsd + EpiLink        ││
+ │  └──────┬───────┘            │ (post-quantum, 8 %)   ││
  │         │ USB serial         └───────────────────────┘│
  └─────────┼────────────────────────────────────────────┘
            ▼
@@ -41,7 +43,7 @@ together reliably:
 
 ## Status
 
-Reticore 0.4.2 was tested on Kali Linux (x86-64) with Heltec V3 radios running the MeshCore
+Reticore 0.5.0 was tested on Kali Linux (x86-64) with Heltec V3 radios running the MeshCore
 companion USB firmware 1.18.0, EU/UK Narrow preset (869.618 MHz, SF8, BW 62.5 kHz, CR 4/8).
 
 | Feature | Status |
@@ -52,8 +54,9 @@ companion USB firmware 1.18.0, EU/UK Narrow preset (869.618 MHz, SF8, BW 62.5 kH
 | ETSI duty-cycle proof (85-min load test against the firmware airtime counter) | Validated: 6.33 % of the hour on air, under the 10 % limit |
 | Two radios on one computer (`--name`, `--port-meshcore`, `--port-reticulum`) | Validated: two instances side by side, LXMF delivered in 17 s between them (reply in 8.5 s) |
 | Private Reticulum channel (`reticore channel`, `install.sh --channel`) | Tested on a copy of the config and with a full install in an empty home directory; the existing team channel is read back with the expected channel hash |
-| `--observe`: passive packet observer on the same radio | Validated with Beacon 2.2.0 and CoreScope 3.19; restarted automatically 10 s after a crash, or after 3 min without a link to coresplitter (watchdog, 0.3.1) |
+| `--observe`: passive packet observer on the same radio | Validated with Beacon 2.2.0 and CoreScope 3.19 (November 2026), then with a private supervision console; restarted automatically 10 s after a crash, or after 3 min without a link to coresplitter (watchdog, 0.3.1) |
 | Raspberry Pi service mode (`reticore service install`, arm64, Debian 13) | Validated on a Pi 4: relay and store-and-forward over radio, full restart in 15 s after a reboot |
+| EpiLink (0.5.0): Reticulum over raw MeshCore frames, post-quantum sessions | Validated on air on 2026-12-04 between three nodes (two PCs and the Pi): sessions established, LXMF delivered over one repeater with 2-byte path hashes; unit and attack tests in `epilink/`, `pqtunnel/` |
 
 ## Requirements
 
@@ -73,12 +76,11 @@ cd reticore
 ./install.sh                                         # add --channel FILE to join your private channel
 ```
 
-Or take the self-contained archive of the [latest release](https://github.com/nlk-leo75/reticore/releases/latest)
-(it also bundles the Smart MeshCore Interface, so the installer needs no extra download):
+Or take the self-contained archive of the [latest release](https://github.com/nlk-leo75/reticore/releases/latest):
 
 ```bash
-wget https://github.com/nlk-leo75/reticore/releases/latest/download/reticore-0.4.2.zip{,.sha256}
-sha256sum -c reticore-0.4.2.zip.sha256 && unzip reticore-0.4.2.zip && cd reticore-0.4.2 && ./install.sh
+wget https://github.com/nlk-leo75/reticore/releases/latest/download/reticore-0.5.0.zip{,.sha256}
+sha256sum -c reticore-0.5.0.zip.sha256 && unzip reticore-0.5.0.zip && cd reticore-0.5.0 && ./install.sh
 ```
 
 The installer is idempotent: run it again to repair or update; it skips what is already there.
@@ -97,11 +99,13 @@ The installer is idempotent: run it again to repair or update; it skips what is 
 What it does, step by step:
 
 1. **Reticulum stack**: creates a virtual environment in `~/.local/share/reticore/venv`, installs the
-   pinned versions of `requirements.txt` and checks them; downloads the Smart MeshCore Interface
-   from its upstream repository at a pinned commit and checks its SHA256; installs it in
-   `~/.reticulum/interfaces/`. If you have no `~/.reticulum/config`, it installs
-   `config/reticulum.conf`. If you have one, it **keeps it** and only adds or updates the
-   `[[Smart MeshCore Interface]]` block (a timestamped backup is saved next to it).
+   pinned versions of `requirements.txt` and checks them (cryptography must offer ML-KEM, meshcore
+   raw frames); installs **EpiLink** (`EpiLinkInterface.py`, `pqtunnel.py`, `epilink_peers.py`) in
+   `~/.reticulum/interfaces/` and creates this node's key `~/.reticulum/pqtunnel.key` (mode 600,
+   kept on reinstall, never copied to another node). If you have no `~/.reticulum/config`, it installs
+   `config/reticulum.conf`. If you have one, it **keeps it**, adds or updates the `[[EpiMesh LoRa]]`
+   block (your radio, authorised peers and private channel are kept) and turns off the afit21
+   `[[Smart MeshCore Interface]]` block of Reticore 0.4.x (a timestamped backup is saved next to it).
    It then applies a small **LXMF client fix** (`patches/lxmf_identify_delay.py`): when you fetch
    your messages from a propagation node over LoRa, LXMF sends its identify packet (2 fragments)
    and immediately the message-list request, which can overtake the second fragment; the node then
@@ -128,6 +132,7 @@ reticore <mode> [--port DEV] [--headless] [--name NAME] [--port-meshcore N] [--p
 reticore service install --port DEV [--observe] | service uninstall      # always-on node
 reticore start | restart | logs [COMPONENT]                               # service mode
 reticore channel new | join | leave | status [--secret FILE] [--service] # private channel
+reticore peers [list] [--contacts] | peers add NAME|KEY… | peers remove NAME|KEY… [--service]
 ```
 
 | Mode | Starts | When to use it |
@@ -138,6 +143,7 @@ reticore channel new | join | leave | status [--secret FILE] [--service] # priva
 | `splitter` | coresplitter only, in the foreground | You start your own apps (Sideband, MeshChat, another MeshCore client…) |
 | `status` | — | What runs in every instance, which radio is used by whom, current Reticulum settings |
 | `stop` | — | Stop everything Reticore started (every instance, or only `--name NAME`), from any terminal |
+| `peers` | — | EpiLink's authorised radios: our radio and fingerprint, the authorised ones, the candidates seen on air (see [Authorising the other nodes](#authorising-the-other-nodes-epilink)) |
 
 | Option | Effect |
 | --- | --- |
@@ -187,11 +193,27 @@ profile (`~/.nomadnetwork-NAME`) and Reticulum directory. On first use, `~/.reti
 from `~/.reticulum/config` (same interface block, duty cycle and private channel) with its own
 `instance_name`; the identity is not copied, so each radio has its own Reticulum address.
 
+### Authorising the other nodes (EpiLink)
+
+EpiLink only opens a session with the radios listed in `pq_peers`. Nothing is ever authorised on its
+own: each member authorises the others, after comparing fingerprints by voice.
+
+```bash
+reticore peers                  # our radio (key to hand over), our fingerprint, authorised radios, candidates
+reticore peers --contacts       # also the radio's MeshCore contacts
+reticore peers add ALICE BOB    # by contact name or key prefix; then restart rnsd
+reticore peers remove BOB
+reticore peers --service        # on the always-on node: the services' config (sudo)
+```
+
+A *candidate* is a radio seen sending signed EpiLink HELLOs but not authorised yet. Sessions are
+renewed every 24 h; a node that restarts announces it in its HELLO (boot counter) and the session is
+re-established. Protocol and security notes: [epilink/README.md](epilink/README.md) (French).
+
 ### Packet observer (`--observe`)
 
 The observer feeds a **MeshCore MQTT broker** with every packet its radio receives. Any tool that
-reads such a broker can use it: [Beacon](https://github.com/MeshCore-Beacon),
-[CoreScope](https://github.com/Kpa-clawbot/CoreScope), or your own dashboard. With `--observe`,
+reads such a broker can use it: a private supervision console, or your own dashboard. With `--observe`,
 Reticore opens a third coresplitter port and runs
 [meshcore-packet-capture](https://github.com/agessaman/meshcore-packet-capture) on it, so the same
 radio serves the MeshCore app, Reticulum and the supervision at once. The observer never transmits
@@ -205,14 +227,16 @@ reticore all --headless --observe     # e.g. on the always-on Raspberry Pi
 ```
 
 An observer only records what its radio **receives**: its own transmissions are not in the broker.
-A watchdog restarts it when its link to coresplitter is gone for 3 minutes (`RETICORE_OBS_GRACE`).
+A watchdog restarts it when its link to coresplitter, or since 0.5.0 its link to the broker, is gone
+for 3 minutes (`RETICORE_OBS_GRACE`): an observer started before its broker was ready never retried.
 Keep the broker private (loopback, SSH tunnel or WireGuard).
 
 ### Private channel
 
-The Smart MeshCore Interface carries Reticulum in a MeshCore group channel. Its default key is
-public, so anyone can read your node names and see when you use Reticulum (messages themselves stay
-encrypted). A private channel is a secret shared by your group:
+EpiLink sends its HELLOs (public keys signed by the radio, one every 5 to 30 minutes) in a MeshCore
+group channel, n°35 "EpiLink". With the default key, anyone can see which radios run EpiLink
+(Reticulum traffic itself stays in encrypted raw frames). A private channel is a secret shared by
+your group:
 
 ```bash
 reticore channel new --secret channel.txt --channel-name MY-GROUP   # once, by one member
@@ -243,8 +267,8 @@ If an `rnsd.service` already exists, it is **adopted**: its user, virtual enviro
 directory are kept, its unit file is not modified (Reticore adds drop-ins in `rnsd.service.d/` and
 `lxmd.service.d/` for ordering and restart policy). Reticore adds `reticore-coresplitter.service`
 (and `reticore-observer.service` with `--observe`), sets the radio clock before coresplitter opens
-the radio, and points the `[[Smart MeshCore Interface]]` block at coresplitter with the EU duty-cycle
-cap (a dated backup of the config is kept). It also removes empty lxmd ratchet files, which stop lxmd
+the radio, installs EpiLink for the service user (with its own key, made once), and points the
+`[[EpiMesh LoRa]]` block at coresplitter with the EU duty-cycle cap (a dated backup of the config is kept). It also removes empty lxmd ratchet files, which stop lxmd
 at every start, and caps propagated messages at 16 KB for LoRa. `rnsd` waits 60 s before a restart,
 because its duty-cycle counter starts from zero at each start. `--dry-run DIR` writes every file under
 `DIR` instead of the system, to review them first. `reticore service uninstall` removes what Reticore
@@ -265,22 +289,26 @@ ssh -N -L 5000:127.0.0.1:5000 -L 5001:127.0.0.1:5001 pi@raspberrypi.local
 
 ## Configuration
 
-`reticore` rewrites only these keys of the `[[Smart MeshCore Interface]]` block of `~/.reticulum/config` (or of the instance's directory)
-at each start, and keeps your comments and other settings:
+`reticore` rewrites only these keys of the `[[EpiMesh LoRa]]` block (type `EpiLinkInterface`) of
+`~/.reticulum/config` (or of the instance's directory) at each start, and keeps your comments and
+other settings (`pq_peers`, private channel…):
 
 | Key | `reticulum` mode | `all` mode |
 | --- | --- | --- |
 | `transport` | `serial` | `tcp` |
 | `port` / `host`, `tcp_port` | the radio, e.g. `/dev/ttyUSB0` | `127.0.0.1`, `5001` (or `--port-reticulum`) |
-| `duty_cycle_max_fraction` (and `_zero_hop`) | `0.06` | `0.05` |
-| `duty_cycle_window`, `duty_cycle_exempt_handshake` | `3600`, `no` | `3600`, `no` |
+| `duty_cycle` | `0.08` | `0.08` |
+
+EpiLink's other keys (`pq_key`, `pq_peers`, `channel_*`, `pq_rekey_interval`, `pq_hello_interval`,
+`link_mode`…) are described in [epilink/README.md](epilink/README.md).
 
 Environment variables:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `RETICORE_DUTY_SOLO` | `0.06` | Duty-cycle cap when Reticulum is alone on the radio |
-| `RETICORE_DUTY_SHARED` | `0.05` | Duty-cycle cap when the radio is shared with the MeshCore app |
+| `RETICORE_DUTY_SOLO` | `0.08` | Duty-cycle cap when Reticulum is alone on the radio |
+| `RETICORE_DUTY_SHARED` | `0.08` | Duty-cycle cap when the radio is shared with the MeshCore app |
+| `RETICORE_OBS_GRACE` | `180` | Seconds without a link to coresplitter or to the broker before the observer is restarted |
 | `RETICORE_SPLITTER_HOST` | `127.0.0.1` | coresplitter listen address. `0.0.0.0` is refused on purpose. A VPN address (WireGuard) is acceptable. |
 | `CORESPLITTER_DATA_DIR` | `~/.local/share/coresplitter` | coresplitter cache (contacts, messages) of the default instance; `~/.local/share/coresplitter-NAME` for a named one |
 | `CORESPLITTER_LOG_LEVEL` | `info` | coresplitter log level |
@@ -291,11 +319,11 @@ to your regulation, never above it.
 ## Duty cycle (Europe)
 
 In the EU sub-band 869.40–869.65 MHz used by the MeshCore EU/UK Narrow preset, each transmitter may
-emit at most **10 % of the time over one hour** (ETSI EN 300 220). The Smart MeshCore Interface
-defaults (30 % over 60 s, 85 % at zero hop, handshakes exempted) allow 3 to 8 times that.
-Reticore caps Reticulum at **6 %** of each hour, and **5 %** when the MeshCore app shares the radio,
-because the firmware's own ACKs and adverts and the app's traffic are not seen by the interface's
-limiter. The full reasoning and measurements are in [docs/duty-cycle.md](docs/duty-cycle.md).
+emit at most **10 % of the time over one hour** (ETSI EN 300 220). EpiLink computes the LoRa airtime
+of every frame it sends from the radio's real settings (SF, bandwidth, coding rate) and caps Reticulum
+at **8 %** of each hour, leaving room for the MeshCore app and the firmware's own ACKs and adverts.
+The counter lives in memory: do not restart rnsd in a loop. The full reasoning and measurements are
+in [docs/duty-cycle.md](docs/duty-cycle.md).
 
 ## Security
 
@@ -305,10 +333,11 @@ limiter. The full reasoning and measurements are in [docs/duty-cycle.md](docs/du
   process runs under `umask 077`.
 - MeshCore public channels and `#hashtag` channels are readable by anyone: use Reticulum (NomadNet)
   for anything confidential.
-- The Smart MeshCore Interface tunnels Reticulum broadcast traffic over a MeshCore group channel
-  whose default key is public (it is in the interface's source). Messages stay end-to-end encrypted
-  by Reticulum, but anyone can see that your node is a Reticulum gateway and when it is active.
-  Use a private channel: `reticore channel join --secret FILE` on every node of the group (see
+- EpiLink encrypts every Reticulum packet on air in a session per pair of nodes (X25519 +
+  ML-KEM-768, ChaCha20-Poly1305): a recording of the air stays unreadable, even for a future quantum
+  computer; Reticulum's own end-to-end encryption stays underneath. Only its HELLOs travel in a
+  channel, whose default key is public: anyone can then see which radios run EpiLink. Use a private
+  channel: `reticore channel join --secret FILE` on every node of the group (see
   [Private channel](#private-channel)). The secret stays in your config (mode 600), never in a
   repository; `reticore` and `install.sh` keep it when they update the config.
 
@@ -325,7 +354,8 @@ Details: [docs/security.md](docs/security.md).
 | `/etc/reticore/service.conf`, `/usr/local/lib/reticore/`, `/etc/systemd/system/reticore-*.service`, `rnsd.service.d/reticore.conf` | Service mode (no secret in them) |
 | `~/.local/state/reticore/` | Logs and PID files (default instance); `…/NAME/` for a named instance |
 | `~/.reticulum-NAME/`, `~/.nomadnetwork-NAME/`, `~/.local/share/coresplitter-NAME/` | A named instance's own Reticulum, NomadNet and coresplitter data (private) |
-| `~/.reticulum/` | Reticulum configuration, Smart interface, **identity** (keep private) |
+| `~/.reticulum/` | Reticulum configuration, EpiLink (`interfaces/`), **identity** and EpiLink key `pqtunnel.key` (keep private) |
+| `~/.local/share/reticore/epilink/` | EpiLink files used by `service install` and named instances |
 | `~/.nomadnetwork/` | NomadNet **identity** and messages (keep private) |
 | `~/.local/share/coresplitter/` | coresplitter cache: contacts and message history (private) |
 
@@ -338,10 +368,12 @@ Details: [docs/security.md](docs/security.md).
 | `No permission on /dev/ttyUSB0` | Not in `dialout` → `sudo usermod -aG dialout $USER`, then log out and in |
 | The radio disappears a few seconds after plugging it in | ModemManager probes new serial ports → `sudo systemctl stop ModemManager` |
 | meshcore-open: TCP connection refused | coresplitter not running or still reading the radio → look at `reticore status` |
-| Unreadable messages (`Q11P…`, `R…`, `P…`) from the other radio or in the Reticulum channel, in meshcore-open | Normal: frames of the Reticulum interface (completion queries, fragments, peer discovery), shared by coresplitter with every app. Nothing readable is in them. Do not answer; deleting them is harmless. A filter is planned: [docs/hide-rns-frames.md](docs/hide-rns-frames.md). |
+| Messages starting with `~` in the channel "EpiLink" (n°35) in meshcore-open | Normal: EpiLink HELLOs (public keys signed by each radio), one every 5 to 30 minutes per node. Reticulum traffic itself never shows: it travels in raw frames. Mute the channel if it bothers you. |
+| `EpiLinkInterface…: pq_peers est vide` or no session with a node | Authorise it: `reticore peers`, `reticore peers add NAME`, then restart rnsd; check that the other side authorised you too |
 | `Port 5000 is already taken (another reticore instance?…)` | Another instance or program uses the port → `reticore status`; give the second radio `--name` and other ports |
 | `A coresplitter left over from an interrupted reticore holds ports …` | `reticore stop` removes it |
 | `observer watchdog: no link to coresplitter` in `observer.log` | coresplitter was stopped or restarted: the observer is restarted automatically; if it repeats, check `reticore status` |
+| `observer watchdog: no link to the MQTT broker` in `observer.log` | The broker is down or unreachable (VPN off?): the observer is restarted every 3 min until it connects |
 | The observer is not connected to the broker | Check `observer.conf` (`OBS_AUDIENCE` must match the broker) and `~/.local/state/reticore/NAME/observer.log` |
 | Sending pauses after a large transfer | The duty-cycle budget is used up; it frees itself within the hour. This is intended. |
 
@@ -356,7 +388,7 @@ yourself only if you are sure.
 
 ## Roadmap: the complete architecture
 
-Reticore 0.4.2 covers the **user terminal**, the supervision observer and the **core node** (service mode). The goal is a complete, working off-grid network;
+Reticore 0.5.0 covers the **user terminal**, the supervision observer and the **core node** (service mode). The goal is a complete, working off-grid network;
 each part is added to Reticore once it is validated on hardware.
 
 | Component | What it does | Status |
@@ -366,7 +398,8 @@ each part is added to Reticore once it is validated on hardware.
 | Supervision | Observer: `--observe` (available, 0.2.0). Server side: at least two MeshCore observers (raw RX log, never on a production repeater) → private MQTT broker ([meshcore-mqtt-broker](https://github.com/michaelhart/meshcore-mqtt-broker), token signed by each observer's radio, loopback only) → a supervision console (map, routes, metadata an outside observer can see). Running on the team's Pi since 2026-12-02 | Available |
 | Portable kits | Pi Zero 2 W + companion + battery, local Wi-Fi so a phone can use the MeshCore app and Sideband | Planned |
 | Internet gateway | rnsd Backbone interface inside WireGuard (+ Rosenpass), default-deny firewall, on/off switch | Planned (optional) |
-| Hide Reticulum frames from MeshCore apps | coresplitter shows `Q…`/`R…`/`P…` frames to meshcore-open; filter them per port, `rnsd` still gets everything ([design note](docs/hide-rns-frames.md)) | Planned (0.5.0) |
+| Reticulum frames out of MeshCore apps | EpiLink sends Reticulum in raw frames, which MeshCore apps never show; only its HELLOs remain, in their own channel | Done (0.5.0) |
+| Post-quantum radio link | EpiLink: X25519 + ML-KEM-768 sessions per pair of nodes | Available (0.5.0) |
 | Single-window client | [mesh-client](https://github.com/Colorado-Mesh/mesh-client): MeshCore and LXMF in one app | To evaluate |
 
 Also planned: an upstream duty-cycle limiter driven by the firmware's real airtime counter (`tx_air_secs`).
@@ -379,7 +412,9 @@ applied to your local copy only):
 
 - [Reticulum](https://github.com/markqvist/Reticulum), [LXMF](https://github.com/markqvist/LXMF),
   [NomadNet](https://github.com/markqvist/NomadNet) by Mark Qvist (Reticulum License);
-- [Smart MeshCore Interface](https://github.com/afit21/Reticulum-Smart-MeshCore-Interface) by afit21 (GPL-3.0);
+- EpiLink (`epilink/`, `pqtunnel/`), written by the EPITA MESH team (GPL-3.0, like Reticore); it
+  replaces the [Smart MeshCore Interface](https://github.com/afit21/Reticulum-Smart-MeshCore-Interface)
+  by afit21 (GPL-3.0) used up to 0.4.2, from which it keeps the idea of carrying Reticulum in MeshCore;
 - [coresplitter](https://github.com/ogarcia/coresplitter) by Óscar García Amor (GPL-3.0);
 - [meshcore-open](https://github.com/zjs81/meshcore-open) by zjs81;
 - [meshcore-packet-capture](https://github.com/agessaman/meshcore-packet-capture) by agessaman (MIT),

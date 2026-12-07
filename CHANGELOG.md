@@ -2,6 +2,44 @@
 
 All notable changes to Reticore are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [0.5.0] - 2026-12-05
+
+### Changed
+- **EpiLink replaces the Smart MeshCore Interface (afit21)** as Reticulum's radio interface. EpiLink
+  (`epilink/`, `pqtunnel/`, from the EPITA MESH team, synced with `tools/sync-epilink.sh`) carries
+  Reticulum packets in raw MeshCore frames (no text encoding, invisible in MeshCore apps), unicast to
+  the one node concerned, each encrypted in a session per pair of nodes: X25519 + ML-KEM-768 key
+  exchange, ChaCha20-Poly1305, replay window; each node is authenticated by its radio's signature.
+  Validated on air on 2026-12-04 between two PCs and the Pi, over one repeater with 2-byte path hashes.
+- `install.sh` installs EpiLink in `~/.reticulum/interfaces/` (and `~/.local/share/reticore/epilink/`),
+  creates the node's key `~/.reticulum/pqtunnel.key` (mode 600, kept on reinstall), writes the
+  `[[EpiMesh LoRa]]` block (type `EpiLinkInterface`) and turns off a `[[Smart MeshCore Interface]]`
+  block left by 0.4.x (file kept, backup of the config next to it). `requirements.txt` pins
+  `cryptography==50.0.2` (ML-KEM).
+- Duty-cycle cap: **8 %** in both modes (was 6 % / 5 %): EpiLink counts the real LoRa airtime of every
+  frame from the radio's settings instead of an estimated bitrate (docs/duty-cycle.md).
+- `reticore service install` installs EpiLink for the service user and creates its key once.
+- `reticore status` shows the active EpiLink block (transport, duty cycle, peers, channel) instead of
+  raw config lines.
+
+### Added
+- `reticore peers [list] [--contacts] | add NAME|KEY… | remove NAME|KEY… [--service]`: EpiLink's
+  authorised radios (`pq_peers`), our radio and fingerprint, and the candidates seen on air. Nothing is
+  ever authorised on its own.
+- Named instances (`--name`) get EpiLink and their own EpiLink key (never a copy of the first one).
+- Observer watchdog: it also checks the link to the MQTT broker (by the observer's own process) and
+  restarts the observer after `RETICORE_OBS_GRACE` seconds without it. Started before its broker was
+  ready (Pi boot, 2026-12-04), the observer never retried and published nothing for 1 h 20.
+
+### Fixed
+- `reticore --help` printed only the first 47 lines of the help: the last options were missing.
+
+### Removed
+- The afit21 download (pinned commit and SHA256) and `third_party/` from the release archive: EpiLink
+  is part of the tree. `tools/release-assets.sh` still rebuilds the archives of 0.4.2 and earlier.
+- `docs/hide-rns-frames.md`: the unreadable `Q…`/`R…`/`P…` messages it described were afit21 frames;
+  with EpiLink, Reticulum traffic never shows in MeshCore apps (only signed HELLOs, in their channel).
+
 ## [0.4.2] - 2026-12-02
 
 ### Added
