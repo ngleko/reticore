@@ -70,6 +70,7 @@ class Card:
         return Evt(EventType.CHANNEL_INFO, getattr(self, "channel", {"channel_name": "", "channel_secret": b""}))
 
     async def get_contacts(self, *a, **k):
+        self.fetched = getattr(self, "fetched", 0) + 1
         return Evt(EventType.CONTACTS, self.contacts)
 
     async def sign(self, data):
@@ -595,6 +596,15 @@ def chan_kinds(bus, who=None):
     return out
 
 
+async def test_private_channel_contacts():
+    """Régression du 07/12 : avec un channel_secret privé, les contacts n'étaient jamais chargés (aucune poignée de main)."""
+    bus = Bus()
+    card = Card(bus, "PRIV")
+    await node(card, [], channel_secret="00" * 16)
+    assert getattr(card, "fetched", 0) >= 1, "contacts de la carte non chargés avec un canal privé"
+    print("canal privé : contacts de la carte chargés au démarrage : OK")
+
+
 async def test_no_flooded_handshake():
     """F1 : chemins MeshCore inconnus au départ → demande de chemin, puis poignées de main en direct ; aucun INIT ni RESP
     sur le canal (que tous les répéteurs du voisinage réémettraient). Un pair absent : HELLO de plus en plus rares."""
@@ -656,4 +666,5 @@ if __name__ == "__main__":
     asyncio.run(test_stale_paths())
     asyncio.run(test_handshake_nack())
     asyncio.run(test_no_flooded_handshake())
+    asyncio.run(test_private_channel_contacts())
     print("tous les tests passent")

@@ -2,6 +2,19 @@
 
 All notable changes to Reticore are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [0.5.2] - 2026-12-07
+
+### Fixed
+- **EpiLink with a private channel** (`reticore channel join`): at start-up EpiLink loaded the radio's
+  contacts only on the default public channel. With a private channel it knew no contact, so it had
+  no path to any peer and opened no post-quantum session. It now loads them in both cases. EpiLink
+  synced from EpiMesh `c3273c3` (was `94ab762`), with its test.
+
+### Upgrade
+- Upgrade every node **before** joining a private channel: a 0.5.1 node that joins one stops
+  opening sessions. All nodes must use the same channel (same secret, Pi included with `--service`);
+  a node left on the public channel no longer exchanges HELLOs with the others.
+
 ## [0.5.1] - 2026-12-07
 
 ### Added

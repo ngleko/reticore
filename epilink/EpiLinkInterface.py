@@ -268,7 +268,7 @@ class EpiLinkInterface(Interface):
         if self._public_channel:   # audit E3
             RNS.log(f"{self}: canal des HELLO avec le secret public d'EpiLink : n'importe qui peut y écrire. Mettre le "
                     f"secret privé de l'équipe (channel_secret, ou reticore channel join) sur tous les nœuds", RNS.LOG_WARNING)
-            await mc.commands.get_contacts()
+        await mc.commands.get_contacts()   # canal privé ou public : sans contacts, ni chemin ni poignée de main
         if self._hello_msg is None:
             await self._sign_hello()
         await mc.start_auto_message_fetching()
