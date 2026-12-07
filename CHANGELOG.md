@@ -4,15 +4,21 @@ All notable changes to Reticore are documented here. Format: [Keep a Changelog](
 
 ## [0.5.4] - 2026-12-07
 
-### Fixed
-- **lxmd's start-up announces on a service node (Raspberry Pi)**: Reticulum sends nothing on an
+### Changed
+- **lxmd waits for EpiLink on a service node (Raspberry Pi)**: Reticulum sends nothing on an
   interface that is not online yet, and EpiLink comes online about 10 s after rnsd starts (once
-  connected to coresplitter). lxmd started 5 s after rnsd, so the announce of its delivery address
-  never reached EpiLink and the other nodes had no path to it (seen on 07/12: `3273a052…`, lost;
-  the propagation node, announced 30 s later, went through). `reticore service install` now makes
-  lxmd wait until rnsd reports EpiLink online (`/usr/local/lib/reticore/wait_epilink.py`, asked
-  through `rnstatus`, which never starts its own instance), 2 min at most; after that lxmd starts
-  anyway.
+  connected to coresplitter). `reticore service install` now makes lxmd wait until rnsd reports
+  EpiLink online (`/usr/local/lib/reticore/wait_epilink.py`, asked through `rnstatus`, which never
+  starts its own instance), 2 min at most; after that lxmd starts anyway. This is a precaution: the
+  propagation node announce, made about 30 s after lxmd starts, already came after EpiLink was
+  online, and still does (checked on 07/12: lxmd started 2 s after EpiLink, the propagation node
+  `b1cbde46…` reached the PC as soon as the session opened).
+
+### Corrected
+- The first text of this entry blamed the start order for the Pi's lxmd delivery address
+  (`3273a052…`) never reaching the other nodes. Wrong: with `[lxmf] announce_at_start = no` (the
+  Pi is not a messaging client, D-30) lxmd never announces that address; it is reachable through a
+  path request (`rnpath`), as before. Re-checked on 07/12 by restarting lxmd with the session open.
 
 ### Upgrade
 - Service node only: rerun `reticore service install`. Nothing changes on the PCs: `reticore all`
