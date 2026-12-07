@@ -39,7 +39,15 @@ Reticore therefore binds coresplitter to `127.0.0.1` and refuses `0.0.0.0` (`RET
 
 ## Known open points
 
-- The Smart MeshCore Interface joins a discovery channel whose secret is written in its source code:
-  peer announcements on it are readable by anyone. `reticore channel join --secret FILE` on **all**
-  your nodes sets a private `channel_secret` (an IFAC `network_name`/`passphrase` adds a second layer).
+- EpiLink sends its HELLOs in a MeshCore channel whose default secret is public (derived from a
+  string in its source): anyone can see which radios run EpiLink, and write in that channel (HELLOs
+  are signed by each radio, so a forged one is rejected). `reticore channel join --secret FILE` on
+  **all** your nodes sets a private `channel_secret`.
+- EpiLink's protection is per pair of nodes, on air: a Reticulum transport node (the always-on Pi)
+  decrypts the EpiLink layer to relay; message contents stay encrypted end to end by Reticulum
+  (classical cryptography). Treat relay nodes as trusted, and keep their disks encrypted.
+- `~/.reticulum/pqtunnel.key` is the node's EpiLink key (mode 600): never copy it to another node;
+  each radio host has its own. Authorise other nodes (`reticore peers add`) only after comparing
+  their fingerprint by voice.
+- EpiLink's protocol was written by the team and audited internally, not by an outside reviewer.
 - Downloads are pinned and SHA256-checked, but Python packages are pinned by version, not by hash.
