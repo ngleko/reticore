@@ -1078,6 +1078,14 @@ c.write()
 EOF
 }
 
+svc_default() {  # peers / channel on a service node (Raspberry Pi): the services' config unless this user's is meant
+  # The services' rnsd is the one at work there. install.sh also leaves a terminal config for this user
+  # (its own key, no peers, public channel); reading it gave an empty peer list. That config is used
+  # only when asked (--name, --rns-config) or when this user's own rnsd is running.
+  [ "$CH_SERVICE" = 0 ] && service_mode && [ -z "$NAME" ] && [ -z "${RNS_DIR_OPT:-}" ] && ! alive rnsd || return 0
+  CH_SERVICE=1; ORIG_ARGS+=(--service)
+  info "service node: using the services' Reticulum config (--service); this user's own config: --rns-config ~/.reticulum"
+}
 ch_target() {  # sets CH_CFG (and re-executes with sudo for --service)
   if [ "$CH_SERVICE" = 1 ]; then
     service_mode || die "--service: service mode is not installed on this computer."
@@ -1113,7 +1121,7 @@ channel_cmd() {
       info "join it here too: reticore channel join --secret $CH_FILE"
       ;;
     join)
-      ch_target
+      svc_default; ch_target
       if [ -n "$CH_FILE" ]; then ch_parse "$CH_FILE"
       else
         [ -t 0 ] || die "no --secret FILE and no terminal to type the secret."
@@ -1134,7 +1142,7 @@ channel_cmd() {
       ch_restart_hint
       ;;
     leave)
-      ch_target
+      svc_default; ch_target
       cp -p "$CH_CFG" "$CH_CFG.before-channel-$(date +%Y%m%d-%H%M%S)"
       ch_edit "$CH_CFG" leave || die "could not update $CH_CFG (backup kept next to it)."
       chmod 600 "$CH_CFG" "$CH_CFG".before-channel-* 2>/dev/null || true
@@ -1142,7 +1150,7 @@ channel_cmd() {
       ch_restart_hint
       ;;
     status|"")
-      ch_target
+      svc_default; ch_target
       cur="$(ch_edit "$CH_CFG" show | head -1)" || die "could not read $CH_CFG"
       cur_name="${cur%%|*}"; cur_secret="${cur#*|}"
       if [ -z "$cur_secret" ]; then warn "$CH_CFG: public default channel '$cur_name' (not private)."
@@ -1159,8 +1167,7 @@ channel_cmd() {
 peers_cmd() {
   local py="$PY" tool cache
   case "${SUBMODE:-list}" in list|add|remove) ;; *) die "reticore peers [list] | add NAME|KEY… | remove NAME|KEY… (reticore --help)" ;; esac
-  # On a service node (Raspberry Pi) where EpiLink is not installed for this user, the services' config is meant.
-  if [ "$CH_SERVICE" = 0 ] && service_mode && [ ! -f "$RNS_DIR/interfaces/epilink_peers.py" ]; then CH_SERVICE=1; info "service node: using the services' Reticulum config (--service)"; fi
+  svc_default
   if [ "$CH_SERVICE" = 1 ]; then
     ch_target   # re-executes with sudo: the services' config belongs to their user
     py="$SVC_VENV/bin/python3"; tool="$SVC_RNS_DIR/interfaces/epilink_peers.py"; cache="$(dirname "$SVC_RNS_DIR")/coresplitter/state.db"

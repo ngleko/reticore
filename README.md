@@ -205,7 +205,7 @@ reticore peers                  # our radio (key to hand over), our fingerprint,
 reticore peers --contacts       # also the radio's MeshCore contacts
 reticore peers add ALICE BOB    # by contact name or key prefix; then restart rnsd
 reticore peers remove BOB
-reticore peers --service        # on the always-on node: the services' config (sudo)
+reticore peers --service        # the services' config (sudo); on a service node, the default (0.5.2)
 ```
 
 A *candidate* is a radio seen sending signed EpiLink HELLOs but not authorised yet. Sessions are
