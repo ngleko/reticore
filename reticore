@@ -57,7 +57,7 @@
 # reticore started, rnsd included, so that no transmission stays queued. Logs: ~/.local/state/reticore/
 set -uo pipefail
 umask 077
-RETICORE_VERSION="0.5.4"
+RETICORE_VERSION="0.5.5"
 
 # ------------------------------------------------------------------ configuration
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/reticore"
