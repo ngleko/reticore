@@ -2,6 +2,23 @@
 
 All notable changes to Reticore are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [0.5.3] - 2026-12-07
+
+### Fixed
+- **Announces made before the post-quantum sessions**: EpiLink sends a Reticulum announce only to
+  peers it already has a session with. The announces rnsd and NomadNet make at start-up come one to
+  three minutes before the sessions open, so no peer received them: the other nodes had no path to
+  this node's destinations, and an LXMF message to it stayed at 1 % until someone ran `rnpath`.
+  EpiLink now keeps its own announces (0 hops: made by this node or a local program, never the ones
+  it relays) for each peer without a session, one per destination (the latest), 32 at most, for
+  10 minutes, and sends them to that peer, in its session, as soon as it opens. Checked on the air on
+  07/12: the Pi learned the PC's NomadNet address 27 s after the session opened, without `rnpath`.
+  EpiLink synced from EpiMesh `8494845` (was `c3273c3`), with its test.
+
+### Upgrade
+- No format change: a 0.5.3 node works with 0.5.2 nodes. Each node only keeps and sends its own
+  announces, so upgrade every node to get the fix for all of them.
+
 ## [0.5.2] - 2026-12-07
 
 ### Fixed

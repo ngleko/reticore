@@ -659,6 +659,38 @@ async def test_no_flooded_handshake():
     print(f"pair absent : {hellos} HELLO en 2 h (24 avec un intervalle fixe de 5 min) : OK")
 
 
+async def test_announce_before_sessions():
+    """Régression du 07/12 : l'annonce de NomadNet, faite avant l'ouverture des sessions, ne partait vers personne."""
+    bus = Bus()
+    cp, ca, cb, cc = Card(bus, "Pi"), Card(bus, "A"), Card(bus, "B"), Card(bus, "Intrus")
+    bus.meet()
+    pi, a, b = await node(cp, [ca, cb]), await node(ca, [cp, cb]), await node(cb, [cp, ca])
+    c = await node(cc, [cp, ca, cb])               # l'intrus liste l'équipe, l'équipe ne le liste pas
+    every = [pi, a, b, c]
+    own, relayed, old = pkt(1, os.urandom(16)), pkt(1, os.urandom(16), hops=2), pkt(1, os.urandom(16))
+    d = os.urandom(16)
+    first, latest = pkt(1, d), pkt(1, d)          # deux annonces de la même destination : seule la plus récente compte
+    for raw in (own, relayed, first, latest):
+        await send(a, raw, every)
+    assert not any(received(every, r) for r in (own, relayed, first, latest)), "rien ne part sans session"
+    await later(every, s=10, times=30)            # 5 min, par petits pas : les sessions s'ouvrent
+    assert sessions_ok([pi, a, b]), "sessions entre les membres"
+    assert received(every, own) == ["B", "Pi"], "notre annonce part à chaque pair dès sa session, jamais à l'intrus"
+    assert received(every, latest) == ["B", "Pi"] and not received(every, first), "une seule annonce par destination"
+    assert not received(every, relayed), "une annonce relayée (sauts > 0) n'est pas gardée"
+    assert not a._ann_held, "plus rien en attente"
+    bus = Bus()                                    # délai de garde : un pair qui ne répond jamais
+    ca, cb = Card(bus, "A"), Card(bus, "B")        # B n'a pas EpiLink
+    bus.meet()
+    a = await node(ca, [cb])
+    await send(a, old, [a])
+    assert len(a._ann_held) == 1
+    await later([a], s=60, times=11)               # 11 min
+    assert not a._ann_held, "une annonce gardée plus de 10 min est oubliée"
+    print("annonces faites avant les sessions : envoyées à l'ouverture de chacune (les nôtres seulement, une par "
+          "destination, 10 min au plus), intrus exclu : OK")
+
+
 if __name__ == "__main__":
     test_airtime_and_duty()
     asyncio.run(test_network())
@@ -667,4 +699,5 @@ if __name__ == "__main__":
     asyncio.run(test_handshake_nack())
     asyncio.run(test_no_flooded_handshake())
     asyncio.run(test_private_channel_contacts())
+    asyncio.run(test_announce_before_sessions())
     print("tous les tests passent")

@@ -107,6 +107,7 @@ class EpiLinkInterface(Interface):
     REASM_TTL_S = 120.0       # paquet incomplet oublié, et fragments gardés pour un renvoi
     SENT_MAX = 32
     HELD_MAX, HELD_S = 16, 30.0   # paquets en attente d'un chemin
+    ANN_HELD_MAX, ANN_HELD_S = 32, 600.0   # nos annonces en attente de la session d'un pair (au démarrage)
     HS_HELD_S = 120.0             # poignée de main en attente d'un chemin (F1) ; au-delà, la relance suivante redemande
     HELLO_MAX_S = 1800.0          # intervalle maximal des HELLO tant qu'un pair manque (F1)
     STALE_S = 180.0           # silence d'un pair à qui l'on envoie des paquets qui appellent une réponse
@@ -156,6 +157,7 @@ class EpiLinkInterface(Interface):
         self._rx = {}                      # (pair, n°) → [début, dernier fragment, total, morceaux, demandes faites]
         self._done = {}                    # (pair, n°) → heure : paquets reconstitués, fragments en double ignorés
         self._paths, self._discovery_at, self._held = {}, {}, []   # chemins obtenus par demande, et attente
+        self._ann_held = {}   # (pair, destination) → (heure, pair, annonce) : nos annonces faites avant sa session
         self._waiting = {}                 # pair → [envoi le plus ancien resté sans réponse, nombre de paquets]
         self._suspected = {}               # pair → dernière remise en cause de son chemin
         self._sent = collections.OrderedDict()   # (pair, n°) → (heure, pair, clairs des fragments) pour les renvois
@@ -359,8 +361,29 @@ class EpiLinkInterface(Interface):
         del self._held[:-self.HELD_MAX]
         self._discover(peer)
 
+    def _defer_announce(self, raw: bytes) -> None:
+        """Notre annonce (0 saut : faite par ce nœud ou un programme local, pas relayée) part aux seuls pairs en session.
+        Celles qu'émettent rnsd et NomadNet au démarrage précèdent les sessions de 1 à 3 min : gardées pour chaque pair
+        sans session, une par destination (la plus récente), et envoyées à l'ouverture de sa session, en direct."""
+        h = rns_header(raw)
+        if h is None or h[0] != ANNOUNCE or h[2] != 0:
+            return
+        now, dest = self._clock(), bytes(h[4])
+        for peer in self.node.peers:
+            if peer.tx_session() is None:
+                self._ann_held[(peer.mc_prefix, dest)] = (now, peer, raw)
+        while len(self._ann_held) > self.ANN_HELD_MAX:
+            del self._ann_held[min(self._ann_held, key=lambda k: self._ann_held[k][0])]
+
     def _release(self) -> None:
         now, keep = self._clock(), []
+        for k, (t, peer, raw) in list(self._ann_held.items()):
+            if now - t >= self.ANN_HELD_S:
+                del self._ann_held[k]   # trop vieille : l'annonce suivante, ou une demande de chemin, prendra le relais
+            elif peer.tx_session() is not None:
+                del self._ann_held[k]
+                self._data.append((peer, raw))
+                self._wake.set()
         for k, (t, peer, msg) in list(self._hs_held.items()):   # F1 : poignées de main qui attendaient un chemin
             if now - t >= self.HS_HELD_S:
                 del self._hs_held[k]   # pas de chemin : la relance suivante de la poignée de main redemandera
@@ -527,6 +550,8 @@ class EpiLinkInterface(Interface):
             fut.set_result(True)
 
     async def _send_packet(self, raw: bytes, only=None) -> None:
+        if only is None:
+            self._defer_announce(raw)
         self._mid = (self._mid + 1) & 0xFF
         for peer in [only] if only is not None else self._recipients(raw):
             route = self._route_to(peer)
