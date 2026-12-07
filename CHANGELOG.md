@@ -9,6 +9,11 @@ All notable changes to Reticore are documented here. Format: [Keep a Changelog](
   contacts only on the default public channel. With a private channel it knew no contact, so it had
   no path to any peer and opened no post-quantum session. It now loads them in both cases. EpiLink
   synced from EpiMesh `c3273c3` (was `94ab762`), with its test.
+- **Service node (Raspberry Pi)**: `reticore peers` and `reticore channel status | join | leave` read
+  the terminal config of the logged-in user, left by `install.sh` (its own key, no peers, public
+  channel), instead of the services' config: the peer list looked empty. On a service node they now
+  use the services' config unless `--name` or `--rns-config` is given or this user's rnsd is running
+  (`peers` did so only when EpiLink was not installed for the user).
 
 ### Upgrade
 - Upgrade every node **before** joining a private channel: a 0.5.1 node that joins one stops
