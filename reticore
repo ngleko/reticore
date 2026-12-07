@@ -24,6 +24,12 @@
 #               candidates (radios seen running EpiLink, not yet authorised); add or remove radios by
 #               contact name or key prefix, in this instance's config or the services' (--service).
 #               Nothing is ever authorised on its own. Restart rnsd afterwards.
+#   check [--fix]
+#               EpiLink health of this card, through coresplitter only (never opens the radio): its
+#               base-telemetry setting, and for every authorised peer its contact, its base-telemetry
+#               right (without it, the card does not answer the peer's path requests and the peer's
+#               handshake waits) and its MeshCore path. --fix grants the missing rights, nothing else
+#               (paths and other flags untouched). Exit code 1 if a problem remains.
 #   channel new --secret FILE [--channel-name NAME]
 #               create a private Reticulum channel: writes FILE (name + random secret, mode 600)
 #               to hand over in person to the other members
@@ -57,7 +63,7 @@
 # reticore started, rnsd included, so that no transmission stays queued. Logs: ~/.local/state/reticore/
 set -uo pipefail
 umask 077
-RETICORE_VERSION="0.5.5"
+RETICORE_VERSION="0.5.6"
 
 # ------------------------------------------------------------------ configuration
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/reticore"
@@ -94,7 +100,7 @@ MODE="${1:-}"; [ $# -gt 0 ] && shift
 SUBMODE=""; if [ "$MODE" = service ] || [ "$MODE" = logs ] || [ "$MODE" = channel ] || [ "$MODE" = peers ]; then
   if [ "$MODE" != peers ] || [[ "${1:-}" != -* ]]; then SUBMODE="${1:-}"; [ $# -gt 0 ] && shift; fi
 fi
-PEER_ARGS=(); CONTACTS=0; PORT=""; HEADLESS=0; NAME=""; OBSERVE=0; RNS_DIR_OPT=""; CH_FILE=""; CH_NAME=""; CH_SERVICE=0
+PEER_ARGS=(); CONTACTS=0; FIX=0; PORT=""; HEADLESS=0; NAME=""; OBSERVE=0; RNS_DIR_OPT=""; CH_FILE=""; CH_NAME=""; CH_SERVICE=0
 PORT_APP=""; PORT_RNS=""; PORT_OBS=""; SVC_USER_OPT=""; SVC_VENV_OPT=""; SVC_LXMD_OPT=""; SVC_DRYRUN=""
 num() { [[ "$2" =~ ^[0-9]+$ ]] && [ "$2" -ge 1024 ] && [ "$2" -le 65535 ] || die "$1 needs a port number between 1024 and 65535 (got '$2')."; }
 while [ $# -gt 0 ]; do
@@ -112,6 +118,7 @@ while [ $# -gt 0 ]; do
     --channel-name) CH_NAME="${2:?--channel-name needs a name}"; shift 2 ;;
     --service) CH_SERVICE=1; shift ;;
     --contacts) CONTACTS=1; shift ;;
+    --fix) FIX=1; shift ;;
     --service-user) SVC_USER_OPT="${2:?}"; shift 2 ;;
     --service-venv) SVC_VENV_OPT="${2:?}"; shift 2 ;;
     --lxmd-config) SVC_LXMD_OPT="${2:?}"; shift 2 ;;
@@ -1213,6 +1220,103 @@ peers_cmd() {
   esac
 }
 
+check_cmd() {  # EpiLink health of the card: base-telemetry setting, and each peer's contact, right and path
+  local py="$PY" cfg idir port
+  svc_default
+  if [ "$CH_SERVICE" = 1 ]; then
+    ch_target   # re-executes with sudo: the services' config belongs to their user
+    py="$SVC_VENV/bin/python3"; cfg="$CH_CFG"; idir="$SVC_RNS_DIR/interfaces"; port="$SVC_PORT_APP"
+  else
+    cfg="$RNS_CONFIG"; idir="$RNS_DIR/interfaces"; load_ports "$NAME"; port="${I_APP:-$PORT_APP}"
+    [ -f "$cfg" ] || die "$cfg not found: start this instance once (reticore all)."
+  fi
+  [ -f "$idir/epilink_peers.py" ] || die "epilink_peers.py missing from $idir: run install.sh (services: reticore service install)."
+  listening "$port" || die "coresplitter is not listening on port $port: start Reticore first (reticore all, or reticore start). check talks to the radio through coresplitter only, never directly."
+  "$py" -I - "$cfg" "$idir" "$port" "$FIX" "$TAG" <<'PY'
+import asyncio, sys
+cfg, idir, port, fix, tag = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4] == "1", sys.argv[5]
+sys.path.insert(0, idir)
+import epilink_peers as ep
+from meshcore import MeshCore, EventType
+BASE = 0x02   # contact flag: base-telemetry right (firmware onContactRequest answers path requests only with it)
+tty = sys.stdout.isatty()
+def out(sym, col, msg):
+    print(f"\033[{col}m[{tag}] {sym}{msg}\033[0m" if tty else f"[{tag}] {sym}{msg}")
+ok, warn, bad, info = (lambda m: out("✔ ", "32", m)), (lambda m: out("⚠ ", "33", m)), (lambda m: out("✘ ", "31", m)), (lambda m: out("", "34", m))
+
+def route(c):
+    n = c.get("out_path_len", -1)
+    if n is None or n < 0:
+        return None
+    if n == 0:
+        return "direct, card to card"
+    size = int(c.get("out_path_hash_mode", 0) or 0) + 1
+    p = c.get("out_path", "") or ""
+    return f"{n} hop(s) via " + " > ".join(p[i:i + 2 * size] for i in range(0, 2 * size * n, 2 * size))
+
+async def main():
+    _, block = ep.load_config(cfg)
+    peers = [k.split(":")[0].strip()[:64] for k in ep.peers_of(block)]   # entries: card key[:tunnel fingerprint]
+    mc = await MeshCore.create_tcp("127.0.0.1", port)
+    if mc is None:
+        bad(f"no answer from coresplitter on port {port}")
+        return 1
+    problems = 0
+    try:
+        si = mc.self_info or {}
+        own = str(si.get("public_key", "")).lower()
+        info(f"card {si.get('name', '?')} ({own[:16]}…), through coresplitter port {port}")
+        mode = si.get("telemetry_mode_base")
+        if mode == 1:
+            ok("base telemetry: per contact (EpiLink grants it to its authorised peers only)")
+        elif mode == 2:
+            warn("base telemetry: allowed to every contact (battery level visible to anyone); 'per contact' is enough")
+        elif mode == 0:
+            bad("base telemetry: denied: this card answers no path request, so no peer can open a session with it. "
+                "Set it to 'per contact' in meshcore-open (settings, telemetry)")
+            problems += 1
+        else:
+            warn("base telemetry setting not reported by the card (old firmware?)")
+        if not peers:
+            warn("no EpiLink peer authorised yet (reticore peers add NAME)")
+        await mc.commands.get_contacts()
+        for key in peers:
+            if own.startswith(key[:16]):
+                warn(f"{key[:16]}…: our own card is in pq_peers (ignored by EpiLink)")
+                continue
+            c = mc.get_contact_by_key_prefix(key)
+            if c is None:
+                bad(f"peer {key[:16]}…: not in the card's contacts: no path, no handshake. Add its contact (its advert) in meshcore-open")
+                problems += 1
+                continue
+            r = await mc.commands.get_contact_by_key(bytes.fromhex(c["public_key"]))   # as the card holds it now
+            if r is not None and r.type != EventType.ERROR and isinstance(r.payload, dict) and "public_key" in r.payload:
+                c = r.payload
+            name, flags = c.get("adv_name") or key[:16], int(c.get("flags", 0) or 0)
+            path = route(c) or "none known (EpiLink asks for one when it needs it)"
+            if flags & BASE or mode == 2:
+                ok(f"{name}: base-telemetry right present; path {path}")
+            elif mode == 0:
+                bad(f"{name}: no base-telemetry right (the card denies it to everyone); path {path}")
+            elif fix:
+                res = await mc.commands.change_contact_flags(c, flags | BASE)
+                if res is not None and res.type != EventType.ERROR:
+                    ok(f"{name}: base-telemetry right granted (flags {flags} -> {flags | BASE}); path {path}, untouched")
+                else:
+                    bad(f"{name}: the card refused the change ({getattr(res, 'payload', None)})")
+                    problems += 1
+            else:
+                bad(f"{name}: no base-telemetry right: this card does not answer its path requests, so its handshake "
+                    f"waits. Fix: reticore check --fix (EpiLink 0.5.6 and later restores it by itself); path {path}")
+                problems += 1
+    finally:
+        await mc.disconnect()
+    return 1 if problems else 0
+
+sys.exit(asyncio.run(main()))
+PY
+}
+
 # ------------------------------------------------------------------ modes
 case "$MODE" in
   mesh)
@@ -1332,6 +1436,7 @@ case "$MODE" in
 
   channel) channel_cmd ;;
   peers) peers_cmd ;;
+  check) check_cmd ;;
 
   --version|version) echo "reticore $RETICORE_VERSION" ;;
   -h|--help|help|"") usage ;;
