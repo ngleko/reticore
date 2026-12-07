@@ -43,7 +43,7 @@ together reliably:
 
 ## Status
 
-Reticore 0.5.0 was tested on Kali Linux (x86-64) with Heltec V3 radios running the MeshCore
+Reticore 0.5.1 was tested on Kali Linux (x86-64) with Heltec V3 radios running the MeshCore
 companion USB firmware 1.18.0, EU/UK Narrow preset (869.618 MHz, SF8, BW 62.5 kHz, CR 4/8).
 
 | Feature | Status |
@@ -79,8 +79,8 @@ cd reticore
 Or take the self-contained archive of the [latest release](https://github.com/nlk-leo75/reticore/releases/latest):
 
 ```bash
-wget https://github.com/nlk-leo75/reticore/releases/latest/download/reticore-0.5.0.zip{,.sha256}
-sha256sum -c reticore-0.5.0.zip.sha256 && unzip reticore-0.5.0.zip && cd reticore-0.5.0 && ./install.sh
+wget https://github.com/nlk-leo75/reticore/releases/latest/download/reticore-0.5.1.zip{,.sha256}
+sha256sum -c reticore-0.5.1.zip.sha256 && unzip reticore-0.5.1.zip && cd reticore-0.5.1 && ./install.sh
 ```
 
 The installer is idempotent: run it again to repair or update; it skips what is already there.
@@ -131,6 +131,7 @@ reticore <mode> [--port DEV] [--headless] [--name NAME] [--port-meshcore N] [--p
                 [--observe] [--port-observer N] [--rns-config DIR]
 reticore service install --port DEV [--observe] | service uninstall      # always-on node
 reticore start | restart | logs [COMPONENT]                               # service mode
+reticore logs pq                                                          # EpiLink only (both modes)
 reticore channel new | join | leave | status [--secret FILE] [--service] # private channel
 reticore peers [list] [--contacts] | peers add NAME|KEY… | peers remove NAME|KEY… [--service]
 ```
@@ -259,7 +260,8 @@ lxmd and the observer run as **systemd services** under a dedicated system user:
 ./install.sh                                       # as your normal user: builds coresplitter
 reticore service install --port /dev/serial/by-path/…   # asks for sudo
 reticore status          # services, ports, radio (no sudo needed)
-reticore logs rnsd       # follow one component (journalctl)
+reticore logs rnsd       # follow rnsd's own log file (sudo); lxmd likewise
+reticore logs pq         # EpiLink only: sessions, HELLO, handshakes, rejected messages
 reticore restart         # stop / start / restart, in order (sudo)
 ```
 
@@ -388,7 +390,7 @@ yourself only if you are sure.
 
 ## Roadmap: the complete architecture
 
-Reticore 0.5.0 covers the **user terminal**, the supervision observer and the **core node** (service mode). The goal is a complete, working off-grid network;
+Reticore 0.5.1 covers the **user terminal**, the supervision observer and the **core node** (service mode). The goal is a complete, working off-grid network;
 each part is added to Reticore once it is validated on hardware.
 
 | Component | What it does | Status |
