@@ -49,10 +49,10 @@ companion USB firmware 1.18.0, EU/UK Narrow preset (869.618 MHz, SF8, BW 62.5 kH
 | Feature | Status |
 | --- | --- |
 | `reticore mesh`: meshcore-open through coresplitter | Validated (messages sent and acknowledged) |
-| `reticore reticulum`: NomadNet with the radio on USB | Validated (LXMF delivered in 10-13 s at zero hop) |
-| `reticore all`: both stacks on one radio | Validated end to end between two radios: at the same time, a MeshCore direct message was acknowledged in 4 s and an LXMF message was delivered in 19 s (reply in 10 s) |
-| ETSI duty-cycle proof (85-min load test against the firmware airtime counter) | Validated: 6.33 % of the hour on air, under the 10 % limit |
-| Two radios on one computer (`--name`, `--port-meshcore`, `--port-reticulum`) | Validated: two instances side by side, LXMF delivered in 17 s between them (reply in 8.5 s) |
+| `reticore reticulum`: NomadNet with the radio on USB | Validated in 0.4.x (LXMF delivered in 10-13 s at zero hop); to be measured again with EpiLink |
+| `reticore all`: both stacks on one radio | Validated end to end between two radios: at the same time, a MeshCore direct message was acknowledged in 4 s and an LXMF message was delivered in 19 s (reply in 10 s) (0.4.x); with EpiLink, see below |
+| ETSI duty-cycle proof (85-min load test against the firmware airtime counter) | Validated in 0.4.x: 6.33 % of the hour on air, under the 10 % limit; EpiLink counts the real airtime of each frame (8 % cap), load test to be run again |
+| Two radios on one computer (`--name`, `--port-meshcore`, `--port-reticulum`) | Validated in 0.4.x: two instances side by side, LXMF delivered in 17 s between them (reply in 8.5 s) |
 | Private Reticulum channel (`reticore channel`, `install.sh --channel`) | Tested on a copy of the config and with a full install in an empty home directory; the existing team channel is read back with the expected channel hash |
 | `--observe`: passive packet observer on the same radio | Validated with Beacon 2.2.0 and CoreScope 3.19 (November 2026), then with a private supervision console; restarted automatically 10 s after a crash, or after 3 min without a link to coresplitter (watchdog, 0.3.1) |
 | Raspberry Pi service mode (`reticore service install`, arm64, Debian 13) | Validated on a Pi 4: relay and store-and-forward over radio, full restart in 15 s after a reboot |
@@ -104,8 +104,9 @@ What it does, step by step:
    `~/.reticulum/interfaces/` and creates this node's key `~/.reticulum/pqtunnel.key` (mode 600,
    kept on reinstall, never copied to another node). If you have no `~/.reticulum/config`, it installs
    `config/reticulum.conf`. If you have one, it **keeps it**, adds or updates the `[[EpiMesh LoRa]]`
-   block (your radio, authorised peers and private channel are kept) and turns off the afit21
-   `[[Smart MeshCore Interface]]` block of Reticore 0.4.x (a timestamped backup is saved next to it).
+   block (your radio, authorised peers and private channel are kept) and turns off the radio
+   interface block written by Reticore 0.4.x, which EpiLink replaces (a timestamped backup is saved
+   next to it).
    It then applies a small **LXMF client fix** (`patches/lxmf_identify_delay.py`): when you fetch
    your messages from a propagation node over LoRa, LXMF sends its identify packet (2 fragments)
    and immediately the message-list request, which can overtake the second fragment; the node then
@@ -414,9 +415,9 @@ applied to your local copy only):
 
 - [Reticulum](https://github.com/markqvist/Reticulum), [LXMF](https://github.com/markqvist/LXMF),
   [NomadNet](https://github.com/markqvist/NomadNet) by Mark Qvist (Reticulum License);
-- EpiLink (`epilink/`, `pqtunnel/`), written by the EPITA MESH team (GPL-3.0, like Reticore); it
-  replaces the [Smart MeshCore Interface](https://github.com/afit21/Reticulum-Smart-MeshCore-Interface)
-  by afit21 (GPL-3.0) used up to 0.4.2, from which it keeps the idea of carrying Reticulum in MeshCore;
+- EpiLink (`epilink/`, `pqtunnel/`), written by the EPITA MESH team (GPL-3.0, like Reticore), after
+  the idea of the [Smart MeshCore Interface](https://github.com/afit21/Reticulum-Smart-MeshCore-Interface)
+  by afit21: carrying Reticulum in MeshCore;
 - [coresplitter](https://github.com/ogarcia/coresplitter) by Óscar García Amor (GPL-3.0);
 - [meshcore-open](https://github.com/zjs81/meshcore-open) by zjs81;
 - [meshcore-packet-capture](https://github.com/agessaman/meshcore-packet-capture) by agessaman (MIT),

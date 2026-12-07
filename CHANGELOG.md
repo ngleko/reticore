@@ -14,6 +14,10 @@ All notable changes to Reticore are documented here. Format: [Keep a Changelog](
   lines. Started with `--service`, both daemons write to their own log file
   (`<Reticulum dir>/logfile`, `<lxmd dir>/logfile`), which these commands now follow.
 
+### Changed
+- README: the radio interface used up to 0.4.2 is no longer described; results measured with 0.4.x
+  are labelled as such until they are measured again with EpiLink (credit kept).
+
 ## [0.5.0] - 2026-12-05
 
 ### Changed
