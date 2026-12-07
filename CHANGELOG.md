@@ -2,6 +2,22 @@
 
 All notable changes to Reticore are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [0.5.4] - 2026-12-07
+
+### Fixed
+- **lxmd's start-up announces on a service node (Raspberry Pi)**: Reticulum sends nothing on an
+  interface that is not online yet, and EpiLink comes online about 10 s after rnsd starts (once
+  connected to coresplitter). lxmd started 5 s after rnsd, so the announce of its delivery address
+  never reached EpiLink and the other nodes had no path to it (seen on 07/12: `3273a052…`, lost;
+  the propagation node, announced 30 s later, went through). `reticore service install` now makes
+  lxmd wait until rnsd reports EpiLink online (`/usr/local/lib/reticore/wait_epilink.py`, asked
+  through `rnstatus`, which never starts its own instance), 2 min at most; after that lxmd starts
+  anyway.
+
+### Upgrade
+- Service node only: rerun `reticore service install`. Nothing changes on the PCs: `reticore all`
+  already starts NomadNet once EpiLink is online, as the service node now does for lxmd.
+
 ## [0.5.3] - 2026-12-07
 
 ### Fixed

@@ -43,7 +43,7 @@ together reliably:
 
 ## Status
 
-Reticore 0.5.3 was tested on Kali Linux (x86-64) with Heltec V3 radios running the MeshCore
+Reticore 0.5.4 was tested on Kali Linux (x86-64) with Heltec V3 radios running the MeshCore
 companion USB firmware 1.18.0, EU/UK Narrow preset (869.618 MHz, SF8, BW 62.5 kHz, CR 4/8).
 
 | Feature | Status |
@@ -79,8 +79,8 @@ cd reticore
 Or take the self-contained archive of the [latest release](https://github.com/ngleko/reticore/releases/latest):
 
 ```bash
-wget https://github.com/ngleko/reticore/releases/latest/download/reticore-0.5.3.zip{,.sha256}
-sha256sum -c reticore-0.5.3.zip.sha256 && unzip reticore-0.5.3.zip && cd reticore-0.5.3 && ./install.sh
+wget https://github.com/ngleko/reticore/releases/latest/download/reticore-0.5.4.zip{,.sha256}
+sha256sum -c reticore-0.5.4.zip.sha256 && unzip reticore-0.5.4.zip && cd reticore-0.5.4 && ./install.sh
 ```
 
 The installer is idempotent: run it again to repair or update; it skips what is already there.
@@ -273,7 +273,7 @@ directory are kept, its unit file is not modified (Reticore adds drop-ins in `rn
 the radio, installs EpiLink for the service user (with its own key, made once), and points the
 `[[EpiMesh LoRa]]` block at coresplitter with the EU duty-cycle cap (a dated backup of the config is kept). It also removes empty lxmd ratchet files, which stop lxmd
 at every start, and caps propagated messages at 16 KB for LoRa. `rnsd` waits 60 s before a restart,
-because its duty-cycle counter starts from zero at each start. `--dry-run DIR` writes every file under
+because its duty-cycle counter starts from zero at each start. `lxmd` starts once rnsd reports EpiLink online (2 min at most), so that its start-up announces reach the peers. `--dry-run DIR` writes every file under
 `DIR` instead of the system, to review them first. `reticore service uninstall` removes what Reticore
 added and leaves the rnsd/lxmd units and configs in place.
 
@@ -391,7 +391,7 @@ yourself only if you are sure.
 
 ## Roadmap: the complete architecture
 
-Reticore 0.5.3 covers the **user terminal**, the supervision observer and the **core node** (service mode). The goal is a complete, working off-grid network;
+Reticore 0.5.4 covers the **user terminal**, the supervision observer and the **core node** (service mode). The goal is a complete, working off-grid network;
 each part is added to Reticore once it is validated on hardware.
 
 | Component | What it does | Status |

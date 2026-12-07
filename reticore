@@ -57,7 +57,7 @@
 # reticore started, rnsd included, so that no transmission stays queued. Logs: ~/.local/state/reticore/
 set -uo pipefail
 umask 077
-RETICORE_VERSION="0.5.3"
+RETICORE_VERSION="0.5.4"
 
 # ------------------------------------------------------------------ configuration
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/reticore"
@@ -784,6 +784,30 @@ svc_logs() {  # svc_logs [component]
 }
 
 # Small helper run by the coresplitter unit before it opens the radio (same as sync_clock above).
+svc_write_wait_helper() {
+  cat > "$1" <<'EOF'
+# Written by reticore. Waits until rnsd reports the EpiLink interface online, so that the announces
+# lxmd makes at start-up reach EpiLink: Reticulum sends nothing on an interface that is not online
+# yet, and EpiLink only keeps (for the peers' sessions) the announces it is handed.
+# Asks rnsd through rnstatus, which never starts its own instance. Always exits 0: after the time
+# limit, lxmd starts anyway.
+import json, subprocess, sys, time
+rnstatus, configdir = sys.argv[1], sys.argv[2]
+limit = float(sys.argv[3]) if len(sys.argv) > 3 else 120.0
+start = time.monotonic()
+while True:
+    try:
+        out = subprocess.run([rnstatus, "--config", configdir, "-j"], capture_output=True, text=True, timeout=20).stdout
+        if any(i.get("type") == "EpiLinkInterface" and i.get("status") for i in json.loads(out).get("interfaces", [])):
+            print(f"EpiLink online after {time.monotonic() - start:.0f} s"); break
+    except (ValueError, AttributeError, OSError, subprocess.SubprocessError):
+        pass   # rnsd not answering yet
+    if time.monotonic() - start >= limit:
+        print(f"EpiLink not online after {limit:.0f} s: starting lxmd anyway"); break
+    time.sleep(2)
+EOF
+}
+
 svc_write_clock_helper() {
   cat > "$1" <<'EOF'
 # Written by reticore. Sets a MeshCore companion's clock from the system clock if it is late
@@ -836,6 +860,7 @@ svc_install() {
   chmod 755 "$R/etc/reticore" "$R$SVC_LIB" "$R$SVC_UNITS/rnsd.service.d" "$R$SVC_UNITS/lxmd.service.d"
   install -m 755 "$CS_BIN" "$R$SVC_LIB/coresplitter"
   svc_write_clock_helper "$R$SVC_LIB/sync_clock.py"; chmod 644 "$R$SVC_LIB/sync_clock.py"
+  svc_write_wait_helper "$R$SVC_LIB/wait_epilink.py"; chmod 644 "$R$SVC_LIB/wait_epilink.py"
 
   cat > "$R$SVC_CONF" <<EOF
 # Written by reticore $RETICORE_VERSION (service install) on $(date '+%F %T'). No secrets here.
@@ -896,11 +921,14 @@ RestartSec=60
 EOF
   cat > "$R$SVC_UNITS/lxmd.service.d/reticore.conf" <<EOF
 # Written by reticore $RETICORE_VERSION. lxmd exits with status 0 on some errors: restart it anyway.
+# lxmd starts once EpiLink is online (2 min at most): its start-up announces would be lost before.
 [Unit]
 Wants=rnsd.service
 After=rnsd.service
 
 [Service]
+ExecStartPre=-$venv/bin/python3 -I $SVC_LIB/wait_epilink.py $venv/bin/rnstatus $rnsdir 120
+TimeoutStartSec=180
 Restart=always
 RestartSec=30
 EOF
