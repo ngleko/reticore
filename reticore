@@ -14,6 +14,8 @@
 #   stop        stop everything reticore started (every instance, or only --name NAME)
 #   start, restart, logs [COMPONENT]
 #               drive the services installed by 'reticore service install' (Raspberry Pi, servers)
+#   logs pq     follow EpiLink only (post-quantum sessions, HELLO, handshakes, rejected messages),
+#               in both modes; 'logs rnsd' / 'logs lxmd' read the daemons' own log files
 #   service install --port DEV [--observe] | service uninstall
 #               run coresplitter, rnsd, lxmd (and the observer) as systemd services; adopts an
 #               existing rnsd/lxmd installation (its user, venv and config are kept). Uses sudo.
@@ -55,7 +57,7 @@
 # reticore started, rnsd included, so that no transmission stays queued. Logs: ~/.local/state/reticore/
 set -uo pipefail
 umask 077
-RETICORE_VERSION="0.5.0"
+RETICORE_VERSION="0.5.1"
 
 # ------------------------------------------------------------------ configuration
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/reticore"
@@ -757,8 +759,25 @@ svc_ctl() {  # svc_ctl start|stop|restart
   esac
 }
 
+# rnsd and lxmd started with --service write to their own log file, not to the journal.
+EPILINK_LOG_RE='EpiLinkInterface|pqtunnel'
+follow_log() {  # follow_log FILE [PATTERN] [as_root] — last 50 lines (matching), then follow
+  local f="$1" re="${2:-}" run=()
+  [ "${3:-}" = as_root ] && [ "$(id -u)" != 0 ] && run=(sudo)
+  "${run[@]}" test -f "$f" || die "no log $f"
+  if [ -z "$re" ]; then exec "${run[@]}" tail -n 50 -F "$f"; fi
+  # grep -a: rnsd's log file can hold a few non-UTF-8 bytes (grep would then print "binary file matches")
+  "${run[@]}" grep -aE "$re" "$f" | tail -n 50
+  "${run[@]}" tail -n 0 -F "$f" | grep -a --line-buffered -E "$re"
+}
+
 svc_logs() {  # svc_logs [component]
   svc_load
+  case "${1:-}" in
+    pq)   follow_log "$SVC_RNS_DIR/logfile" "$EPILINK_LOG_RE" as_root; return ;;
+    rnsd) follow_log "$SVC_RNS_DIR/logfile" "" as_root; return ;;
+    lxmd) follow_log "$SVC_LXMD_DIR/logfile" "" as_root; return ;;
+  esac
   local args=() u
   if [ -n "${1:-}" ]; then args=(-u "$1.service"); else for u in $(svc_enabled_units); do args+=(-u "$u.service"); done; fi
   journalctl "${args[@]}" -n 50 -f
@@ -1254,7 +1273,8 @@ case "$MODE" in
   logs)
     if service_mode; then svc_logs "$SUBMODE"
     else
-      f="$STATE/${SUBMODE:-rnsd}.log"; [ -f "$f" ] || die "no log $f (components: coresplitter, rnsd, meshcore-open, observer)"
+      if [ "$SUBMODE" = pq ]; then follow_log "$STATE/rnsd.log" "$EPILINK_LOG_RE"; exit 0; fi
+      f="$STATE/${SUBMODE:-rnsd}.log"; [ -f "$f" ] || die "no log $f (components: coresplitter, rnsd, meshcore-open, observer, pq)"
       tail -n 50 -f "$f"
     fi
     ;;

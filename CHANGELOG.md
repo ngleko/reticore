@@ -2,6 +2,22 @@
 
 All notable changes to Reticore are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [0.5.1] - 2026-12-07
+
+### Added
+- `reticore logs pq`: follows EpiLink's lines only (post-quantum sessions, signed HELLO, handshakes,
+  restarted peers, rejected messages), the last 50 then new ones. Works on a PC (`~/.local/state/
+  reticore/[NAME/]rnsd.log`) and in service mode (rnsd's log file, read with sudo).
+
+### Fixed
+- Service mode: `reticore logs rnsd` and `reticore logs lxmd` showed only systemd's start and stop
+  lines. Started with `--service`, both daemons write to their own log file
+  (`<Reticulum dir>/logfile`, `<lxmd dir>/logfile`), which these commands now follow.
+
+### Changed
+- README: the radio interface used up to 0.4.2 is no longer described; results measured with 0.4.x
+  are labelled as such until they are measured again with EpiLink.
+
 ## [0.5.0] - 2026-12-05
 
 ### Changed
