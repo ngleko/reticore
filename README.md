@@ -71,15 +71,15 @@ companion USB firmware 1.18.0, EU/UK Narrow preset (869.618 MHz, SF8, BW 62.5 kH
 ## Install
 
 ```bash
-git clone https://github.com/nlk-leo75/reticore.git
+git clone https://github.com/ngleko/reticore.git
 cd reticore
 ./install.sh                                         # add --channel FILE to join your private channel
 ```
 
-Or take the self-contained archive of the [latest release](https://github.com/nlk-leo75/reticore/releases/latest):
+Or take the self-contained archive of the [latest release](https://github.com/ngleko/reticore/releases/latest):
 
 ```bash
-wget https://github.com/nlk-leo75/reticore/releases/latest/download/reticore-0.5.1.zip{,.sha256}
+wget https://github.com/ngleko/reticore/releases/latest/download/reticore-0.5.1.zip{,.sha256}
 sha256sum -c reticore-0.5.1.zip.sha256 && unzip reticore-0.5.1.zip && cd reticore-0.5.1 && ./install.sh
 ```
 
