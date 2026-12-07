@@ -25,7 +25,7 @@
 #   -h, --help               show this help
 set -euo pipefail
 
-RETICORE_VERSION="0.5.5"
+RETICORE_VERSION="0.5.6"
 
 # ------------------------------------------------------------------ pinned versions
 MO_VERSION="99.0.3"

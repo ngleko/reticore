@@ -2,6 +2,30 @@
 
 All notable changes to Reticore are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [0.5.6] - 2026-12-07
+
+### Added
+- **`reticore check [--fix]`**: EpiLink health of the radio, through coresplitter only (never the
+  serial port): the radio's base-telemetry setting, then for every authorised peer its contact, its
+  base-telemetry right and its MeshCore path. `--fix` grants the missing rights and changes nothing
+  else. Exit code 1 if a problem remains. On a service node it reads the services' config (sudo).
+
+### Fixed
+- **A radio stopped answering a peer's path requests** (seen on 07/12 between C1 and the Pi): the
+  firmware answers a path request only if the requester has the base-telemetry right (contact flag
+  `0x02`). meshcore-open had rewritten the Pi's contact on C1 with flags 0, so the Pi never got a
+  path to C1 and its handshake waited. EpiLink (EpiMesh `e95ddf5`) now grants this right to its
+  authorised peers when the radio's setting is *per contact*: at start, on the HELLO of a peer without
+  session, and every 15 min; serial link only, paths and other flags untouched. A radio set to
+  *deny* is left as chosen, with a warning at start.
+- **Contact writes start from the contact as the radio holds it**: the path written back by 0.5.5
+  was sent from EpiLink's own copy of the contact, flags included, and could clear a right set in the
+  meantime. Every contact write is now preceded by a fresh read.
+- EpiLink synced from EpiMesh `e95ddf5` (was `edfc38c`), with its tests.
+
+### Upgrade
+- No format change: 0.5.6 works with 0.5.3 to 0.5.5 nodes. Upgrade every node.
+
 ## [0.5.5] - 2026-12-07
 
 ### Fixed

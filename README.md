@@ -43,7 +43,7 @@ together reliably:
 
 ## Status
 
-Reticore 0.5.5 was tested on Kali Linux (x86-64) with Heltec V3 radios running the MeshCore
+Reticore 0.5.6 was tested on Kali Linux (x86-64) with Heltec V3 radios running the MeshCore
 companion USB firmware 1.18.0, EU/UK Narrow preset (869.618 MHz, SF8, BW 62.5 kHz, CR 4/8).
 
 | Feature | Status |
@@ -79,8 +79,8 @@ cd reticore
 Or take the self-contained archive of the [latest release](https://github.com/ngleko/reticore/releases/latest):
 
 ```bash
-wget https://github.com/ngleko/reticore/releases/latest/download/reticore-0.5.5.zip{,.sha256}
-sha256sum -c reticore-0.5.5.zip.sha256 && unzip reticore-0.5.5.zip && cd reticore-0.5.5 && ./install.sh
+wget https://github.com/ngleko/reticore/releases/latest/download/reticore-0.5.6.zip{,.sha256}
+sha256sum -c reticore-0.5.6.zip.sha256 && unzip reticore-0.5.6.zip && cd reticore-0.5.6 && ./install.sh
 ```
 
 The installer is idempotent: run it again to repair or update; it skips what is already there.
@@ -135,6 +135,7 @@ reticore start | restart | logs [COMPONENT]                               # serv
 reticore logs pq                                                          # EpiLink only (both modes)
 reticore channel new | join | leave | status [--secret FILE] [--service] # private channel
 reticore peers [list] [--contacts] | peers add NAME|KEY… | peers remove NAME|KEY… [--service]
+reticore check [--fix] [--service]                                        # EpiLink health of the radio
 ```
 
 | Mode | Starts | When to use it |
@@ -211,6 +212,20 @@ reticore peers --service        # the services' config (sudo); on a service node
 A *candidate* is a radio seen sending signed EpiLink HELLOs but not authorised yet. Sessions are
 renewed every 24 h; a node that restarts announces it in its HELLO (boot counter) and the session is
 re-established. Protocol and security notes: [epilink/README.md](epilink/README.md) (French).
+
+### Checking a radio (`reticore check`)
+
+```bash
+reticore check          # read only: telemetry setting, and each authorised peer's contact, right and path
+reticore check --fix    # also grants the missing base-telemetry rights (nothing else is changed)
+```
+
+A radio answers a path request only from a contact that has the **base-telemetry right** (contact
+flag `0x02`, with the radio's base telemetry set to *per contact*). Without it, the peer never gets a
+path to this radio and its EpiLink handshake waits. meshcore-open can clear this flag when it
+rewrites a contact (seen on 07/12/2026); EpiLink restores it for its peers by itself since 0.5.6.
+`check` talks to the radio through coresplitter only (it refuses if coresplitter is not running),
+reads the services' config on a service node (sudo), and exits with code 1 if a problem remains.
 
 ### Packet observer (`--observe`)
 
@@ -372,6 +387,7 @@ Details: [docs/security.md](docs/security.md).
 | The radio disappears a few seconds after plugging it in | ModemManager probes new serial ports → `sudo systemctl stop ModemManager` |
 | meshcore-open: TCP connection refused | coresplitter not running or still reading the radio → look at `reticore status` |
 | Messages starting with `~` in the channel "EpiLink" (n°35) in meshcore-open | Normal: EpiLink HELLOs (public keys signed by each radio), one every 5 to 30 minutes per node. Reticulum traffic itself never shows: it travels in raw frames. Mute the channel if it bothers you. |
+| A node stays at `poignée de main vers …` (handshake), console shows it "sans lien connu" | The other radio does not answer path requests: run `reticore check` **on that node**, then `reticore check --fix` |
 | `EpiLinkInterface…: pq_peers est vide` or no session with a node | Authorise it: `reticore peers`, `reticore peers add NAME`, then restart rnsd; check that the other side authorised you too |
 | `Port 5000 is already taken (another reticore instance?…)` | Another instance or program uses the port → `reticore status`; give the second radio `--name` and other ports |
 | `A coresplitter left over from an interrupted reticore holds ports …` | `reticore stop` removes it |
@@ -391,7 +407,7 @@ yourself only if you are sure.
 
 ## Roadmap: the complete architecture
 
-Reticore 0.5.5 covers the **user terminal**, the supervision observer and the **core node** (service mode). The goal is a complete, working off-grid network;
+Reticore 0.5.6 covers the **user terminal**, the supervision observer and the **core node** (service mode). The goal is a complete, working off-grid network;
 each part is added to Reticore once it is validated on hardware.
 
 | Component | What it does | Status |

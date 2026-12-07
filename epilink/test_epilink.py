@@ -44,7 +44,8 @@ class Card:
         self.pub = self.key.public_key().public_bytes_raw()
         self.self_info = {"name": name, "public_key": self.pub.hex(), "radio_sf": 8, "radio_bw": 62.5, "radio_cr": 8}
         self.contacts, self.subs, self.commands, self.resets = {}, {}, self, []
-        self.paths_set = []
+        self.paths_set, self.flags_set = [], []
+        self.card_side = {}   # écritures d'un autre programme (meshcore-open), que la copie d'EpiLink n'a pas vues
         bus.cards.append(self)
 
     def prefix(self):
@@ -113,9 +114,26 @@ class Card:
                                                 "out_path_hash_len": 1})
         return Evt(EventType.MSG_SENT, {"type": 1, "expected_ack": b"\0" * 4, "suggested_timeout": 1000})
 
+    async def get_contact_by_key(self, pubkey):
+        k = bytes(pubkey).hex()
+        if k not in self.contacts:
+            return Evt(EventType.ERROR, {})
+        return Evt(EventType.NEXT_CONTACT, {**self.contacts[k], **self.card_side.get(k, {})})
+
+    def _write(self, dst):
+        """Comme le vrai firmware : une écriture de contact remplace tout le contact, drapeaux compris."""
+        self.card_side.pop(dst["public_key"], None)
+        self.contacts[dst["public_key"]]["flags"] = dst.get("flags", 0)
+
+    async def change_contact_flags(self, dst, flags):
+        self.flags_set.append((dst["public_key"], flags))
+        self._write({**dst, "flags": flags})
+        return Evt(EventType.OK)
+
     async def change_contact_path(self, dst, path, path_hash_mode=None):
         """Chemin écrit par la liaison série (la vraie carte l'enregistre aussi parfois d'elle-même ; pas celle-ci)."""
         self.paths_set.append((dst["public_key"], path, path_hash_mode))
+        self._write(dst)
         self.contacts[dst["public_key"]].update(out_path=path, out_path_len=len(path) // 2 // ((path_hash_mode or 0) + 1),
                                                 out_path_hash_mode=path_hash_mode or 0)
         return Evt(EventType.OK)
@@ -146,7 +164,7 @@ class Bus:
         for a in self.cards:
             for b in self.others(a):
                 a.contacts[b.pub.hex()] = {"public_key": b.pub.hex(), "adv_name": b.name, "out_path_len": 0,
-                                           "out_path": "", "out_path_hash_mode": 0}
+                                           "out_path": "", "out_path_hash_mode": 0, "flags": 0}
 
 
 class Owner:
@@ -535,7 +553,10 @@ async def test_stale_paths():
     await later(both, s=100)
     assert discs("A") == 0, "trop tôt pour conclure"
     bus.lose = lambda n, k, w: False                 # le nouveau chemin fonctionne
+    ca.card_side[cp.pub.hex()] = {"flags": 3}       # droit donné entre-temps par un autre programme
     await later(both, s=100)
+    assert ca.contacts[cp.pub.hex()]["flags"] == 3, "réécrire le chemin garde les drapeaux que la carte tient"
+    ca.contacts[cp.pub.hex()]["flags"] = 0
     assert discs("A") == 1 and ca.resets == [cp.pub.hex()]
     assert ca.paths_set == [(cp.pub.hex(), "", 0)] and ca.contacts[cp.pub.hex()]["out_path_len"] == 0, \
         "le chemin retrouvé est réécrit dans la carte (console, meshcore-open)"
@@ -733,6 +754,40 @@ async def test_announce_before_sessions():
           "destination, 10 min au plus), intrus exclu : OK")
 
 
+async def test_telemetry_right():
+    """Régression du 07/12 : meshcore-open a remis à 0 les drapeaux de C2 sur la carte C1 ; C1 ne répondait plus aux
+    demandes de chemin du Pi, dont la poignée de main restait en attente. EpiLink rend ce droit à ses pairs."""
+    bus = Bus()
+    cp, ca, cx = Card(bus, "Pi"), Card(bus, "A"), Card(bus, "Autre")
+    bus.meet()
+    for c in (cp, ca):
+        c.self_info["telemetry_mode_base"] = 1     # « par contact », notre réglage
+    pi_on_a, a_on_pi, x_on_a = cp.pub.hex(), ca.pub.hex(), cx.pub.hex()
+    cp.contacts[a_on_pi]["flags"] = 1             # favori : doit rester
+    ca.contacts[pi_on_a]["out_path"], ca.contacts[pi_on_a]["out_path_len"] = "4a32", 1
+    pi, a = await node(cp, [ca]), await node(ca, [cp])
+    await later([pi, a], s=1)
+    assert ca.contacts[pi_on_a]["flags"] == 2 and cp.contacts[a_on_pi]["flags"] == 3, "droit donné, favori gardé"
+    assert ca.contacts[pi_on_a]["out_path"] == "4a32" and not ca.paths_set, "chemin jamais touché"
+    assert ca.contacts[x_on_a]["flags"] == 0, "un contact qui n'est pas un pair ne reçoit rien"
+    n = len(ca.flags_set)
+    await later([pi, a], s=a.RIGHT_EVERY_S)
+    assert len(ca.flags_set) == n, "droit déjà là : aucune écriture"
+    ca.card_side[pi_on_a] = {"flags": 0}           # meshcore-open le retire, sans que la copie d'EpiLink le voie
+    await later([pi, a], s=a.RIGHT_EVERY_S)
+    assert ca.contacts[pi_on_a]["flags"] == 2 and len(ca.flags_set) == n + 1, "retiré : rendu au quart d'heure suivant"
+    for mode in (0, 2):                            # « refuser » : on ne change pas le choix ; « tous » : rien à faire
+        bus = Bus()
+        cp, ca = Card(bus, "Pi"), Card(bus, "A")
+        bus.meet()
+        ca.self_info["telemetry_mode_base"] = mode
+        a = await node(ca, [cp])
+        await later([a], s=a.RIGHT_EVERY_S, times=2)
+        assert not ca.flags_set
+    print("droit de télémétrie de base : donné aux seuls pairs, rendu s'il est retiré, chemin et favori intacts, "
+          "réglages « refuser » et « tous » respectés : OK")
+
+
 if __name__ == "__main__":
     test_airtime_and_duty()
     asyncio.run(test_network())
@@ -743,4 +798,5 @@ if __name__ == "__main__":
     asyncio.run(test_no_flooded_handshake())
     asyncio.run(test_private_channel_contacts())
     asyncio.run(test_announce_before_sessions())
+    asyncio.run(test_telemetry_right())
     print("tous les tests passent")

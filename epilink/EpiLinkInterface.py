@@ -109,6 +109,9 @@ class EpiLinkInterface(Interface):
     HELD_MAX, HELD_S = 16, 30.0   # paquets en attente d'un chemin
     ANN_HELD_MAX, ANN_HELD_S = 32, 600.0   # nos annonces en attente de la session d'un pair (au démarrage)
     PATH_TO_CARD_S = 120.0       # une réponse de chemin à notre demande, au plus 2 min après, est écrite dans la carte
+    TELEM_BASE = 0x02            # drapeau de contact MeshCore : droit à la télémétrie de base (firmware onContactRequest)
+    RIGHT_GAP_S = 60.0           # au plus une vérification de ce droit par pair et par minute (liaison série seulement)
+    RIGHT_EVERY_S = 900.0        # revérifié tous les quarts d'heure : meshcore-open peut le retirer à tout moment
     HS_HELD_S = 120.0             # poignée de main en attente d'un chemin (F1) ; au-delà, la relance suivante redemande
     HELLO_MAX_S = 1800.0          # intervalle maximal des HELLO tant qu'un pair manque (F1)
     STALE_S = 180.0           # silence d'un pair à qui l'on envoie des paquets qui appellent une réponse
@@ -161,6 +164,8 @@ class EpiLinkInterface(Interface):
         self._ann_held = {}   # (pair, destination) → (heure, pair, annonce) : nos annonces faites avant sa session
         self._waiting = {}                 # pair → [envoi le plus ancien resté sans réponse, nombre de paquets]
         self._suspected = {}               # pair → dernière remise en cause de son chemin
+        self._right_at = {}                # pair → dernière vérification de son droit de télémétrie de base
+        self._telem_mode = None            # réglage telemetry_mode_base de notre carte (0 refuse, 1 par drapeaux, 2 tous)
         self._sent = collections.OrderedDict()   # (pair, n°) → (heure, pair, clairs des fragments) pour les renvois
         self._mid = int.from_bytes(os.urandom(1), "big")
         self._reasm = pq.Reassembler()
@@ -272,6 +277,14 @@ class EpiLinkInterface(Interface):
             RNS.log(f"{self}: canal des HELLO avec le secret public d'EpiLink : n'importe qui peut y écrire. Mettre le "
                     f"secret privé de l'équipe (channel_secret, ou reticore channel join) sur tous les nœuds", RNS.LOG_WARNING)
         await mc.commands.get_contacts()   # canal privé ou public : sans contacts, ni chemin ni poignée de main
+        self._telem_mode = (mc.self_info or {}).get("telemetry_mode_base")
+        if self._telem_mode == 0:
+            RNS.log(f"{self}: notre carte refuse toute télémétrie (telemetry_mode_base = 0) : elle ne répondra à aucune "
+                    f"demande de chemin, et nos pairs ne pourront pas ouvrir de session avec nous. Régler la télémétrie "
+                    f"de base sur « par contact » (meshcore-open) : EpiLink donnera alors ce droit à ses seuls pairs",
+                    RNS.LOG_WARNING)
+        for peer in self.node.peers:
+            self._check_right(peer)
         if self._hello_msg is None:
             await self._sign_hello()
         await mc.start_auto_message_fetching()
@@ -315,6 +328,36 @@ class EpiLinkInterface(Interface):
     def _contact(self, peer):
         key = peer.mc.hex() if peer.mc else peer.mc_prefix
         return self._mc.get_contact_by_key_prefix(key) if self._mc is not None else None
+
+    async def _fresh_contact(self, peer):
+        """Le contact tel que la carte le tient à l'instant (à appeler sous self._lock). Toute écriture de contact
+        renvoie le contact entier, drapeaux compris : écrire depuis une copie périmée efface ce qu'un autre programme a
+        changé entre-temps (07/12 : droit de télémétrie de C2 perdu sur C1). None si la carte ne le connaît pas."""
+        c = self._contact(peer)
+        if c is None:
+            return None
+        get = getattr(self._mc.commands, "get_contact_by_key", None)
+        if get is None:
+            return c
+        r = await get(bytes.fromhex(c["public_key"]))
+        if r is None or r.type == EventType.ERROR or not isinstance(r.payload, dict) or "public_key" not in r.payload:
+            return None
+        c.update({k: v for k, v in r.payload.items() if k in ("flags", "out_path", "out_path_len", "out_path_hash_mode",
+                                                               "adv_name", "last_advert", "adv_lat", "adv_lon", "type")})
+        return r.payload
+
+    def _check_right(self, peer) -> None:
+        """Une carte ne répond à une demande de chemin que si le demandeur a le droit de télémétrie de base. Sans lui,
+        le pair n'obtient jamais de chemin vers nous et sa poignée de main reste en attente (F1). Avec le réglage « par
+        contact » (1), on donne ce droit à nos seuls pairs autorisés ; « tous » (2) n'en a pas besoin ; « refuser » (0)
+        n'est pas changé (avertissement au démarrage)."""
+        if self._telem_mode != 1:
+            return
+        now = self._clock()
+        if now - self._right_at.get(peer.mc_prefix, -1e9) < self.RIGHT_GAP_S:
+            return
+        self._right_at[peer.mc_prefix] = now
+        self._queue_ctl(("right", peer))
 
     def _route_to(self, peer):
         """→ ("raw", chemin, octets par trame, mode d'empreinte) si le chemin MeshCore est connu ; ("text", contact, octets
@@ -607,12 +650,29 @@ class EpiLinkInterface(Interface):
 
     async def _send_ctl(self, item) -> None:
         """("hs", msg, pair ou None) : HELLO, INIT ou RESP ; ("conf", pair) : confirmation de session."""
+        if item[0] == "right":
+            peer = item[1]
+            async with self._lock:   # liaison série seulement : aucune émission radio
+                fresh = await self._fresh_contact(peer)
+                if fresh is None or int(fresh.get("flags", 0) or 0) & self.TELEM_BASE:
+                    return
+                flags = int(fresh.get("flags", 0) or 0) | self.TELEM_BASE   # les autres drapeaux (favori…) restent
+                r = await self._mc.commands.change_contact_flags(fresh, flags)
+            if r is not None and r.type != EventType.ERROR:
+                c = self._contact(peer)
+                if c is not None:
+                    c["flags"] = flags
+                RNS.log(f"{self}: droit de télémétrie de base rendu à {peer.name()} (sans lui, notre carte ne répond "
+                        f"pas à ses demandes de chemin)", RNS.LOG_NOTICE)
+            return
         if item[0] == "setpath":
             peer, path, mode = item[1:]
             c = self._contact(peer)
             if c is not None:
                 async with self._lock:   # liaison série seulement : aucune émission radio
-                    r = await self._mc.commands.change_contact_path(c, path.hex(), path_hash_mode=mode)
+                    fresh = await self._fresh_contact(peer)   # drapeaux et nom tels que la carte les tient
+                    r = None if fresh is None else \
+                        await self._mc.commands.change_contact_path(fresh, path.hex(), path_hash_mode=mode)
                 if r is not None and r.type != EventType.ERROR:
                     c.update(out_path=path.hex(), out_path_len=len(path) // (mode + 1), out_path_hash_mode=mode)
                     RNS.log(f"{self}: chemin vers {peer.name()} écrit dans la carte ("
@@ -732,6 +792,9 @@ class EpiLinkInterface(Interface):
             self._contacts_due, self._contacts_at = False, now
             async with self._lock:
                 await self._mc.commands.get_contacts()
+        for peer in self.node.peers:
+            if now - self._right_at.get(peer.mc_prefix, -1e9) >= self.RIGHT_EVERY_S:
+                self._check_right(peer)
         node = self.node
         if any(p.current is None for p in node.peers) and now >= self._next_hello and self._hello_msg:
             self._next_hello, self._last_hello = now + self._hello_iv, now
@@ -815,6 +878,8 @@ class EpiLinkInterface(Interface):
                 # qui ramènerait sinon chaque renvoi à MIN_GAP_S et annulerait le délai croissant (vu sur l'air le 04/12).
                 if node.initiator_for(peer) and (new or restarted):
                     peer.next_hs = min(peer.next_hs, peer.last_hs + self.MIN_GAP_S)
+                if new or restarted or peer.current is None:
+                    self._check_right(peer)   # il cherche à nous joindre : sans ce droit, notre carte ne lui répond pas
                 if self._route_to(peer) is None:
                     self._discover(peer)   # on aura besoin de son chemin
                 if peer.current is None or restarted:
