@@ -1,5 +1,20 @@
 # Reticore
 
+[![Release](https://img.shields.io/github/v/release/ngleko/reticore?style=flat-square&color=e4002b)](https://github.com/ngleko/reticore/releases/latest)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square)](LICENSE)
+![Platform](https://img.shields.io/badge/platform-Linux_·_Raspberry_Pi-333333?style=flat-square&logo=linux&logoColor=white)
+
+![Bash](https://img.shields.io/badge/Bash-4EAA25?style=flat-square&logo=gnubash&logoColor=white)
+![Python](https://img.shields.io/badge/Python_3-3776AB?style=flat-square&logo=python&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-coresplitter-000000?style=flat-square&logo=rust&logoColor=white)
+![systemd](https://img.shields.io/badge/systemd-services-333333?style=flat-square&logo=linux&logoColor=white)
+![Raspberry Pi](https://img.shields.io/badge/Raspberry_Pi-A22846?style=flat-square&logo=raspberrypi&logoColor=white)
+![MeshCore](https://img.shields.io/badge/MeshCore-companion-2b6cb0?style=flat-square)
+![Reticulum](https://img.shields.io/badge/Reticulum-LXMF_·_NomadNet-5a3e99?style=flat-square)
+![LoRa](https://img.shields.io/badge/LoRa-EU_868_MHz-0b7a75?style=flat-square)
+![Post-quantum](https://img.shields.io/badge/post--quantum-X25519_%2B_ML--KEM--768-e4002b?style=flat-square)
+![MQTT](https://img.shields.io/badge/MQTT-supervision-660066?style=flat-square&logo=mqtt&logoColor=white)
+
 **MeshCore and Reticulum on one LoRa radio, installed in one command, legal in Europe.**
 
 Reticore puts together three existing open-source projects so that a single MeshCore
@@ -26,20 +41,11 @@ together reliably:
 - **several radios on one computer** (`--name`, chosen ports) and an optional **passive observer**
   for a private supervision server reading a MeshCore MQTT broker (`--observe`).
 
-```
-             your PC (or a Raspberry Pi)
- ┌──────────────────────────────────────────────────────┐
- │  meshcore-open (GUI)            NomadNet (LXMF)       │
- │        │ TCP 127.0.0.1:5000        │ shared instance  │
- │        ▼                           ▼                  │
- │  ┌──────────────┐  TCP 5001  ┌───────────────────────┐│
- │  │ coresplitter │◄───────────│ rnsd + EpiLink        ││
- │  └──────┬───────┘            │ (post-quantum, 8 %)   ││
- │         │ USB serial         └───────────────────────┘│
- └─────────┼────────────────────────────────────────────┘
-           ▼
-   MeshCore companion radio  ~~~ LoRa, e.g. 869.618 MHz EU/UK Narrow ~~~  MeshCore repeaters
-```
+<p align="center">
+  <img src="docs/img/architecture.png" alt="Reticore on one computer: meshcore-open, epidissect, NomadNet and the observer share one MeshCore companion radio through coresplitter; rnsd with EpiLink carries Reticulum over the MeshCore network" width="860">
+</p>
+
+<sub>Diagram source: [`docs/img/architecture.drawio`](docs/img/architecture.drawio) (open it in [draw.io](https://app.diagrams.net)).</sub>
 
 ## Status
 
