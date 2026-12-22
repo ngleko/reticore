@@ -43,7 +43,7 @@ together reliably:
 
 ## Status
 
-Reticore 0.5.6 was tested on Kali Linux (x86-64) with Heltec V3 radios running the MeshCore
+Reticore 0.5.7 was tested on Kali Linux (x86-64) with Heltec V3 radios running the MeshCore
 companion USB firmware 1.18.0, EU/UK Narrow preset (869.618 MHz, SF8, BW 62.5 kHz, CR 4/8).
 
 | Feature | Status |
@@ -79,8 +79,8 @@ cd reticore
 Or take the self-contained archive of the [latest release](https://github.com/ngleko/reticore/releases/latest):
 
 ```bash
-wget https://github.com/ngleko/reticore/releases/latest/download/reticore-0.5.6.zip{,.sha256}
-sha256sum -c reticore-0.5.6.zip.sha256 && unzip reticore-0.5.6.zip && cd reticore-0.5.6 && ./install.sh
+wget https://github.com/ngleko/reticore/releases/latest/download/reticore-0.5.7.zip{,.sha256}
+sha256sum -c reticore-0.5.7.zip.sha256 && unzip reticore-0.5.7.zip && cd reticore-0.5.7 && ./install.sh
 ```
 
 The installer is idempotent: run it again to repair or update; it skips what is already there.
@@ -136,6 +136,7 @@ reticore logs pq                                                          # EpiL
 reticore channel new | join | leave | status [--secret FILE] [--service] # private channel
 reticore peers [list] [--contacts] | peers add NAME|KEY… | peers remove NAME|KEY… [--service]
 reticore check [--fix] [--service]                                        # EpiLink health of the radio
+reticore routes [reticulum|meshcore] [--contacts] [--service]             # routing tables, read only
 ```
 
 | Mode | Starts | When to use it |
@@ -147,6 +148,7 @@ reticore check [--fix] [--service]                                        # EpiL
 | `status` | — | What runs in every instance, which radio is used by whom, current Reticulum settings |
 | `stop` | — | Stop everything Reticore started (every instance, or only `--name NAME`), from any terminal |
 | `peers` | — | EpiLink's authorised radios: our radio and fingerprint, the authorised ones, the candidates seen on air (see [Authorising the other nodes](#authorising-the-other-nodes-epilink)) |
+| `routes` | — | The routing tables of this node, read only (see [Reading the routes](#reading-the-routes-reticore-routes)) |
 
 | Option | Effect |
 | --- | --- |
@@ -224,6 +226,28 @@ A radio answers a path request only from a contact that has the **base-telemetry
 flag `0x02`, with the radio's base telemetry set to *per contact*). Without it, the peer never gets a
 path to this radio and its EpiLink handshake waits. meshcore-open can clear this flag when it
 rewrites a contact; EpiLink restores it for its peers by itself since 0.5.6.
+
+### Reading the routes (`reticore routes`)
+
+```bash
+reticore routes                 # both tables
+reticore routes reticulum       # Reticulum's path table only (rnsd must be running)
+reticore routes meshcore        # the radio's MeshCore paths only (through coresplitter)
+reticore routes --contacts      # also the MeshCore contacts without a known path
+reticore routes --service       # the services' config and storage (sudo); on a service node, the default
+```
+
+Two tables, because the network routes at two levels:
+
+- **Reticulum**: every destination this node can reach (LXMF address, NomadNet node, propagation
+  node), its name when an announce gave one, the number of **Reticulum hops**, the next Reticulum
+  node and the interface. An EpiLink peer is always 1 hop, whatever the repeaters crossed on air.
+- **MeshCore**: for every contact of the radio, the repeaters a frame crosses to reach it (named
+  from the radio's contacts), the number of hops and the age of its last advert. EpiLink peers come
+  first, marked `*`. A contact without a known path is reached by flood.
+
+The path shown is the one from this radio to the contact; the way back is held by the other radio.
+`routes` changes nothing and never opens the serial port: the radio is read through coresplitter.
 `check` talks to the radio through coresplitter only (it refuses if coresplitter is not running),
 reads the services' config on a service node (sudo), and exits with code 1 if a problem remains.
 
@@ -407,7 +431,7 @@ yourself only if you are sure.
 
 ## Roadmap: the complete architecture
 
-Reticore 0.5.6 covers the **user terminal**, the supervision observer and the **core node** (service mode). The goal is a complete, working off-grid network;
+Reticore 0.5.7 covers the **user terminal**, the supervision observer and the **core node** (service mode). The goal is a complete, working off-grid network;
 each part is added to Reticore once it is validated on hardware.
 
 | Component | What it does | Status |

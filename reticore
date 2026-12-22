@@ -30,6 +30,11 @@
 #               right (without it, the card does not answer the peer's path requests and the peer's
 #               handshake waits) and its MeshCore path. --fix grants the missing rights, nothing else
 #               (paths and other flags untouched). Exit code 1 if a problem remains.
+#   routes [reticulum|meshcore] [--contacts] [--service]
+#               the routing tables of this node, read only: Reticulum's path table (destination, name,
+#               hops, next Reticulum node, interface) and the card's MeshCore paths (contact, type,
+#               repeaters crossed, age of its last advert; EpiLink peers first). MeshCore through
+#               coresplitter only. --contacts also lists the contacts without a known path.
 #   channel new --secret FILE [--channel-name NAME]
 #               create a private Reticulum channel: writes FILE (name + random secret, mode 600)
 #               to hand over in person to the other members
@@ -63,7 +68,7 @@
 # reticore started, rnsd included, so that no transmission stays queued. Logs: ~/.local/state/reticore/
 set -uo pipefail
 umask 077
-RETICORE_VERSION="0.5.6"
+RETICORE_VERSION="0.5.7"
 
 # ------------------------------------------------------------------ configuration
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/reticore"
@@ -97,7 +102,7 @@ usage() { sed -n '2,/^set -uo/{/^#/p}' "$0" | sed 's/^# \{0,1\}//'; }   # the wh
 # ------------------------------------------------------------------ arguments
 ORIG_ARGS=("$@")
 MODE="${1:-}"; [ $# -gt 0 ] && shift
-SUBMODE=""; if [ "$MODE" = service ] || [ "$MODE" = logs ] || [ "$MODE" = channel ] || [ "$MODE" = peers ]; then
+SUBMODE=""; if [ "$MODE" = service ] || [ "$MODE" = logs ] || [ "$MODE" = channel ] || [ "$MODE" = peers ] || [ "$MODE" = routes ]; then
   if [ "$MODE" != peers ] || [[ "${1:-}" != -* ]]; then SUBMODE="${1:-}"; [ $# -gt 0 ] && shift; fi
 fi
 PEER_ARGS=(); CONTACTS=0; FIX=0; PORT=""; HEADLESS=0; NAME=""; OBSERVE=0; RNS_DIR_OPT=""; CH_FILE=""; CH_NAME=""; CH_SERVICE=0
@@ -1317,6 +1322,161 @@ sys.exit(asyncio.run(main()))
 PY
 }
 
+routes_cmd() {  # routing tables, read only: Reticulum (rnpath -t) and MeshCore (the card's contact paths)
+  local py="$PY" rdir idir port which="${SUBMODE:-all}"
+  case "$which" in all|reticulum|meshcore) ;; *) die "reticore routes [reticulum|meshcore] [--contacts]" ;; esac
+  svc_default
+  if [ "$CH_SERVICE" = 1 ]; then
+    ch_target   # re-executes with sudo: the services' config and storage belong to their user
+    py="$SVC_VENV/bin/python3"; rdir="$SVC_RNS_DIR"; port="$SVC_PORT_APP"
+  else
+    rdir="$RNS_DIR"; load_ports "$NAME"; port="${I_APP:-$PORT_APP}"
+  fi
+  idir="$rdir/interfaces"
+  if [ "$which" != meshcore ]; then
+    [ -f "$rdir/config" ] || die "$rdir/config not found: start this instance once (reticore all)."
+  fi
+  if [ "$which" != reticulum ]; then
+    listening "$port" || die "coresplitter is not listening on port $port: start Reticore first. routes reads the card through coresplitter only, never directly."
+  fi
+  "$py" -I - "$which" "$rdir" "$idir" "$port" "$CONTACTS" "$TAG" <<'PY'
+import asyncio, json, os, subprocess, sys, time
+which, rdir, idir, port, allc, tag = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5] == "1", sys.argv[6]
+tty = sys.stdout.isatty()
+def head(t): print(f"\n\033[1m{t}\033[0m" if tty else f"\n{t}")
+def note(t): print(f"\033[2m{t}\033[0m" if tty else t)
+def age(s):
+    s = max(0, int(s))
+    return f"{s // 86400} d" if s >= 86400 else f"{s // 3600} h" if s >= 3600 else f"{s // 60} min" if s >= 60 else f"{s} s"
+def table(rows, cols):
+    w = [max(len(str(r[i])) for r in rows + [cols]) for i in range(len(cols))]
+    for r in [cols] + rows:
+        print("  " + "  ".join(str(v).ljust(w[i]) for i, v in enumerate(r)).rstrip())
+
+def reticulum():
+    import RNS
+    from RNS.vendor import umsgpack
+    head("Reticulum: path table (who is reached, through which Reticulum node)")
+    rnpath = os.path.join(os.path.dirname(sys.executable), "rnpath")
+    try:
+        r = subprocess.run([rnpath, "--config", rdir, "-t", "-j"], capture_output=True, text=True, timeout=30)
+        paths = json.loads(r.stdout or "[]")
+    except Exception as e:
+        print(f"  rnpath gave no table ({e}): is rnsd running?")
+        return
+    known = {}
+    try:
+        with open(os.path.join(rdir, "storage", "known_destinations"), "rb") as f:
+            known = umsgpack.unpackb(f.read())
+    except Exception:
+        pass
+    def describe(h):
+        e = known.get(bytes.fromhex(h))
+        if not e:
+            return "?", "?"
+        idt = RNS.Identity(create_keys=False)
+        try:
+            idt.load_public_key(e[2])
+        except Exception:
+            return "?", "?"
+        kind = next((a for a in ("lxmf.delivery", "lxmf.propagation", "nomadnetwork.node")
+                     if RNS.Destination.hash(idt, *a.split(".", 1)).hex() == h), "other")
+        name, app = "", e[3]
+        try:
+            if kind == "lxmf.delivery":
+                v = umsgpack.unpackb(app); name = v[0] if isinstance(v, list) else v
+            elif kind == "nomadnetwork.node":
+                name = app
+            elif kind == "lxmf.propagation":
+                v = umsgpack.unpackb(app); md = v[-1] if isinstance(v, list) and isinstance(v[-1], dict) else {}
+                name = md.get(1) or md.get(0x01) or ""
+        except Exception:
+            pass
+        name = name.decode(errors="replace") if isinstance(name, bytes) else str(name or "")
+        return kind, name or "(no name)"
+    label = {"lxmf.delivery": "messages (LXMF)", "lxmf.propagation": "propagation node", "nomadnetwork.node": "NomadNet node", "other": "other"}
+    info = {p["hash"]: describe(p["hash"]) for p in paths}
+    # a next Reticulum node is named after a destination it holds itself (1 hop through it)
+    via_name = {}
+    for p in paths:
+        if p["hops"] == 1 and info[p["hash"]][1] not in ("?", "(no name)"):
+            via_name.setdefault(p["via"], info[p["hash"]][1])
+    rows = []
+    for p in sorted(paths, key=lambda p: (p["hops"], info[p["hash"]][1])):
+        kind, name = info[p["hash"]]
+        iface = p["interface"].replace("EpiLinkInterface[EpiMesh LoRa]", "EpiLink (LoRa)").replace("LocalInterface[rns/default]", "this computer")
+        via = "-" if p["hops"] == 0 else f"{p['via'][:8]}… ({via_name.get(p['via'], 'Reticulum node')})"
+        rows.append([p["hash"][:16] + "…", name, label.get(kind, "?"), p["hops"], via, iface, age(p["expires"] - time.time())])
+    if rows:
+        table(rows, ["destination", "name", "kind", "hops", "next Reticulum node", "interface", "expires in"])
+    else:
+        print("  empty: no announce received yet")
+    note("  hops = Reticulum hops (an EpiLink peer is 1 hop, whatever the repeaters crossed on the radio)")
+
+async def meshcore():
+    head("MeshCore: the card's paths (which repeaters each frame crosses)")
+    sys.path.insert(0, idir)
+    peers = []
+    try:
+        import epilink_peers as ep
+        _, block = ep.load_config(os.path.join(rdir, "config"))
+        peers = [k.split(":")[0].strip()[:64] for k in ep.peers_of(block)]
+    except Exception:
+        pass
+    from meshcore import MeshCore
+    mc = await MeshCore.create_tcp("127.0.0.1", port)
+    if mc is None:
+        print(f"  no answer from coresplitter on port {port}")
+        return
+    try:
+        si = mc.self_info or {}
+        print(f"  card {si.get('name', '?')} ({str(si.get('public_key', ''))[:16]}…)")
+        await mc.commands.get_contacts()
+        contacts = list((mc.contacts or {}).values())
+        r = await mc.commands.get_time()
+        now = (r.payload or {}).get("time") if r is not None and isinstance(r.payload, dict) else None
+        now = now or int(time.time())
+        by_key = {c["public_key"].lower(): c for c in contacts}
+        kinds = {1: "companion", 2: "repeater", 3: "room", 4: "sensor"}
+        def hop_name(h):
+            m = [c for k, c in by_key.items() if k.startswith(h.lower())]
+            return m[0].get("adv_name") or h if len(m) == 1 else (f"{h} (?)" if not m else f"{h} ({len(m)} matches)")
+        def route(c):
+            n = c.get("out_path_len", -1)
+            if n is None or n < 0:
+                return None
+            if n == 0:
+                return "direct (no repeater)"
+            size = int(c.get("out_path_hash_mode", 0) or 0) + 1
+            p = c.get("out_path", "") or ""
+            return " > ".join(hop_name(p[i:i + 2 * size]) for i in range(0, 2 * size * n, 2 * size))
+        def is_peer(c):
+            return any(c["public_key"].lower().startswith(k.lower()) for k in peers)
+        rows, unknown = [], 0
+        for c in sorted(contacts, key=lambda c: (not is_peer(c), c.get("type", 9), c.get("adv_name") or "")):
+            rt = route(c)
+            if rt is None and not allc and not is_peer(c):
+                unknown += 1
+                continue
+            n = c.get("out_path_len", -1)
+            hops = "-" if n is None or n < 0 else n
+            last = c.get("last_advert") or 0
+            rows.append([("* " if is_peer(c) else "  ") + (c.get("adv_name") or c["public_key"][:16]),
+                         kinds.get(c.get("type"), "?"), hops, rt or "none known (flood)", age(now - last) if last else "?"])
+        if rows:
+            table(rows, ["contact", "type", "hops", "path (repeaters crossed)", "last advert"])
+        note(f"  * EpiLink peer   path = from this card to the contact; the way back is held by the other card"
+             + (f"\n  {unknown} other contact(s) without a known path (--contacts lists them)" if unknown else ""))
+    finally:
+        await mc.disconnect()
+
+if which in ("all", "reticulum"):
+    reticulum()
+if which in ("all", "meshcore"):
+    asyncio.run(meshcore())
+PY
+}
+
 # ------------------------------------------------------------------ modes
 case "$MODE" in
   mesh)
@@ -1437,6 +1597,7 @@ case "$MODE" in
   channel) channel_cmd ;;
   peers) peers_cmd ;;
   check) check_cmd ;;
+  routes) routes_cmd ;;
 
   --version|version) echo "reticore $RETICORE_VERSION" ;;
   -h|--help|help|"") usage ;;

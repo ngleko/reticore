@@ -2,6 +2,20 @@
 
 All notable changes to Reticore are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [0.5.7] - 2026-12-22
+
+### Added
+- **`reticore routes [reticulum|meshcore] [--contacts] [--service]`**: the routing tables of this
+  node, read only. *Reticulum*: Reticulum's path table (`rnpath -t`), each destination with its kind
+  (LXMF, NomadNet node, propagation node) and announced name, Reticulum hops, next Reticulum node,
+  interface and expiry. *MeshCore*: the radio's paths, read through coresplitter only (never the
+  serial port): each contact's type, hops, repeaters crossed (named from the radio's contacts, 1- or
+  2-byte path hashes) and the age of its last advert, EpiLink peers first. `--contacts` also lists
+  the contacts without a known path. On a service node it reads the services' config (sudo).
+
+### Upgrade
+- No format change and EpiLink unchanged: 0.5.7 works with 0.5.3 to 0.5.6 nodes.
+
 ## [0.5.6] - 2026-12-07
 
 ### Added
