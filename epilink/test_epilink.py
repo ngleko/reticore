@@ -788,6 +788,50 @@ async def test_telemetry_right():
           "réglages « refuser » et « tous » respectés : OK")
 
 
+async def test_record_clear():
+    """Désassembleur : le Pi garde le clair de ce qu'il déchiffre (option record_clear), la supervision le retrouve à
+    partir de la seule trame entendue sur l'air. Désactivé par défaut ; trame d'une autre paire : rien."""
+    import sqlite3
+    sys.path.insert(0, os.path.join(HERE, "..", "pc", "supervision"))
+    import dissect
+    bus = Bus()
+    cp, ca, cb = Card(bus, "Pi"), Card(bus, "A"), Card(bus, "B")
+    bus.meet()
+    db_path = os.path.join(tmp, "clair", "clear.db")
+    pi = await node(cp, [ca, cb], record_clear=db_path)
+    a, b = await node(ca, [cp, cb]), await node(cb, [cp, ca])
+    await settle([pi, a, b])
+    dp = os.urandom(16)
+    bus.air.clear()
+    to_pi = pkt(0, dp)
+    await send(a, to_pi, [pi, a, b])
+    assert os.stat(db_path).st_mode & 0o077 == 0, "fichier du clair en 600"
+    db = sqlite3.connect(db_path)
+    found = [(f, db.execute("SELECT digest, peer, inner FROM clear WHERE digest = ?", (dissect.frame_digest(f),)).fetchone())
+             for _, _, f in bus.air]   # destination inconnue : une copie par membre, le Pi ne lit que la sienne
+    found = [(f, r) for f, r in found if r]
+    assert len(found) == 1 and found[0][1][2][3:] == to_pi, "clair retrouvé par l'empreinte de la trame entendue"
+    frame, rows = found[0][0], [found[0][1]]
+    raw = bytes([15 << 2 | 2, 0]) + frame                      # paquet MeshCore RAW_CUSTOM direct, tel qu'entendu
+    names = lambda r: [l["n"] for l in r["layers"]]
+    seen = dissect.dissect(raw, clears=dissect.ClearStore(db_path))
+    assert names(seen) == ["Radio LoRa", "MeshCore", "EpiLink", "EpiLink (clair)", "Reticulum"]
+    rns = seen["layers"][-1]
+    assert any(c["n"] == "Destination" and c["v"] == dp.hex() for c in rns["c"]), "destination retrouvée"
+    assert seen["buffers"][1]["hex"] == rows[0][2].hex()
+    assert names(dissect.dissect(raw, clears=dissect.ClearStore(db_path), show_clear=False))[-1] == "EpiLink"
+    bus.air.clear()
+    to_b = pkt(0, os.urandom(16))
+    b_dest = to_b[2:18]
+    await send(b, pkt(1, b_dest), [pi, a, b])                  # B annonce sa destination
+    await send(a, to_b, [pi, a, b])                            # A → B : le Pi l'entend mais ne peut pas la lire
+    rows = sqlite3.connect(db_path).execute("SELECT inner FROM clear").fetchall()
+    assert not any(r[0][3:] == to_b for r in rows), "trame d'une autre paire : jamais de clair"
+    seen_ab = dissect.dissect(bytes([15 << 2 | 2, 0]) + bus.air[-1][2], clears=dissect.ClearStore(db_path))
+    assert names(seen_ab)[-1] == "EpiLink" and "non déchiffrée" in seen_ab["layers"][-1]["note"]
+    print("clair des trames déchiffrées par le Pi, retrouvé par le désassembleur (vue écoute sans) : OK")
+
+
 if __name__ == "__main__":
     test_airtime_and_duty()
     asyncio.run(test_network())
@@ -799,4 +843,5 @@ if __name__ == "__main__":
     asyncio.run(test_private_channel_contacts())
     asyncio.run(test_announce_before_sessions())
     asyncio.run(test_telemetry_right())
+    asyncio.run(test_record_clear())
     print("tous les tests passent")

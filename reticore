@@ -35,6 +35,13 @@
 #               hops, next Reticulum node, interface) and the card's MeshCore paths (contact, type,
 #               repeaters crossed, age of its last advert; EpiLink peers first). MeshCore through
 #               coresplitter only. --contacts also lists the contacts without a known path.
+#   dissect [--port DEV] [--name NAME] [-- epidissect options]
+#               frame dissector (epidissect, from EpiMesh), Wireshark-style: every frame the radio
+#               hears, decoded layer by layer (LoRa, MeshCore, EpiLink, Reticulum). Joins this
+#               instance's coresplitter, or starts it when it is not running (stopped on exit); on a
+#               service node, the services' coresplitter. Options after -- go to epidissect (--text,
+#               -V, --filter, --write, --clear, --http). Listens only, never transmits; its page is
+#               served on 127.0.0.1 only.
 #   channel new --secret FILE [--channel-name NAME]
 #               create a private Reticulum channel: writes FILE (name + random secret, mode 600)
 #               to hand over in person to the other members
@@ -68,7 +75,7 @@
 # reticore started, rnsd included, so that no transmission stays queued. Logs: ~/.local/state/reticore/
 set -uo pipefail
 umask 077
-RETICORE_VERSION="0.5.7"
+RETICORE_VERSION="0.5.8"
 
 # ------------------------------------------------------------------ configuration
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/reticore"
@@ -102,8 +109,10 @@ usage() { sed -n '2,/^set -uo/{/^#/p}' "$0" | sed 's/^# \{0,1\}//'; }   # the wh
 # ------------------------------------------------------------------ arguments
 ORIG_ARGS=("$@")
 MODE="${1:-}"; [ $# -gt 0 ] && shift
+DISSECT_ARGS=()   # dissect: what follows -- goes to epidissect
+if [ "$MODE" = dissect ]; then _a=(); while [ $# -gt 0 ]; do [ "$1" = -- ] && { shift; DISSECT_ARGS=("$@"); break; }; _a+=("$1"); shift; done; set -- ${_a[@]+"${_a[@]}"}; fi
 SUBMODE=""; if [ "$MODE" = service ] || [ "$MODE" = logs ] || [ "$MODE" = channel ] || [ "$MODE" = peers ] || [ "$MODE" = routes ]; then
-  if [ "$MODE" != peers ] || [[ "${1:-}" != -* ]]; then SUBMODE="${1:-}"; [ $# -gt 0 ] && shift; fi
+  if { [ "$MODE" != peers ] && [ "$MODE" != routes ]; } || [[ "${1:-}" != -* ]]; then SUBMODE="${1:-}"; [ $# -gt 0 ] && shift; fi   # peers, routes: optional sub-command
 fi
 PEER_ARGS=(); CONTACTS=0; FIX=0; PORT=""; HEADLESS=0; NAME=""; OBSERVE=0; RNS_DIR_OPT=""; CH_FILE=""; CH_NAME=""; CH_SERVICE=0
 PORT_APP=""; PORT_RNS=""; PORT_OBS=""; SVC_USER_OPT=""; SVC_VENV_OPT=""; SVC_LXMD_OPT=""; SVC_DRYRUN=""
@@ -1322,6 +1331,21 @@ sys.exit(asyncio.run(main()))
 PY
 }
 
+dissect_cmd() {  # epidissect on this instance's coresplitter (or the services' one); listens only
+  local ed="$DATA/epidissect/epidissect" port
+  [ -x "$ed" ] || die "epidissect is not installed: run install.sh from Reticore 0.5.8 or later."
+  if service_mode && [ -z "$NAME" ]; then
+    svc_load; port="$SVC_PORT_APP"
+    listening "$port" || die "the services' coresplitter is not listening on port $port: reticore start"
+    info "service node: epidissect joins the services' coresplitter 127.0.0.1:$port"
+  else
+    load_ports "$NAME"; port="${I_APP:-$PORT_APP}"
+    if alive coresplitter || listening "$port"; then info "coresplitter already running: epidissect joins 127.0.0.1:$port"
+    else start_splitter; port="$PORT_APP"; fi
+  fi
+  "$ed" --tcp "127.0.0.1:$port" ${DISSECT_ARGS[@]+"${DISSECT_ARGS[@]}"}
+}
+
 routes_cmd() {  # routing tables, read only: Reticulum (rnpath -t) and MeshCore (the card's contact paths)
   local py="$PY" rdir idir port which="${SUBMODE:-all}"
   case "$which" in all|reticulum|meshcore) ;; *) die "reticore routes [reticulum|meshcore] [--contacts]" ;; esac
@@ -1598,6 +1622,7 @@ case "$MODE" in
   peers) peers_cmd ;;
   check) check_cmd ;;
   routes) routes_cmd ;;
+  dissect) dissect_cmd ;;   # epidissect (EpiMesh): built in, so its patch_reticore.py leaves this script as it is
 
   --version|version) echo "reticore $RETICORE_VERSION" ;;
   -h|--help|help|"") usage ;;

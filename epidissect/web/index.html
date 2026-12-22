@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>epidissect · trames MeshCore / EpiLink / Reticulum</title>
+<script src="theme.js"></script>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="epidissect.css">
+</head>
+<body class="ed">
+<header class="ed-bar">
+  <b class="ed-logo">epidissect</b>
+  <span class="ed-status"><span class="live-dot" id="st-dot" aria-hidden="true"></span><span id="st-text">connexion…</span></span>
+  <button id="live" class="btn small secondary live-toggle" type="button" aria-pressed="true" title="Suivre les trames dès leur réception">
+    <span class="live-dot" aria-hidden="true"></span>En direct</button>
+  <div class="chips-toggle" id="types" role="group" aria-label="Types de trames affichés">
+    <button type="button" data-v="msg" aria-pressed="true">Messages</button><button type="button" data-v="advert" aria-pressed="true">Adverts</button><button type="button" data-v="ack" aria-pressed="true">Accusés</button><button type="button" data-v="epilink" aria-pressed="true">EpiLink</button><button type="button" data-v="other" aria-pressed="true">Autres</button>
+  </div>
+  <input id="q" type="search" placeholder="Filtre : type, empreinte, octets hexa…" aria-label="Filtrer les trames" autocomplete="off" spellcheck="false">
+  <span id="count" class="muted"></span>
+  <a id="save" class="btn small secondary" href="/api/save" download>Enregistrer</a>
+</header>
+<main class="ed-split" id="split">
+  <section class="ed-pane ed-left" aria-label="Trames reçues">
+    <div class="table-wrap ed-table live-table"><table id="frames"></table></div>
+  </section>
+  <div class="split-gutter" id="gutter" role="separator" aria-orientation="vertical" aria-label="Largeur du tableau et du désassembleur" tabindex="0"></div>
+  <section class="ed-pane ed-right dissector" aria-label="Désassembleur">
+    <div class="dis-head">
+      <h3 id="dis-title">Choisissez une trame</h3>
+      <div class="segmented small" id="dis-view" role="group" aria-label="Vue du désassembleur">
+        <button data-v="0" aria-pressed="true" title="Ce qu'une antenne quelconque capte">Vue de l'écoute</button><button data-v="1" aria-pressed="false" title="Clair des trames que ce nœud a déchiffrées (--clear)">Vue déchiffrée</button>
+      </div>
+    </div>
+    <p id="dis-note" class="dis-note muted">Cliquez une ligne du tableau : ses couches apparaissent ici, avec ses octets.</p>
+    <div class="dis-body"><div id="dis-tree" class="dis-tree" role="tree" aria-label="Couches et champs de la trame"></div><div id="dis-hex" class="dis-hex" aria-label="Octets de la trame"></div></div>
+  </section>
+</main>
+<script src="dissector.js"></script>
+<script src="epidissect.js"></script>
+</body>
+</html>

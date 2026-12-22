@@ -1,0 +1,25 @@
+/* epidissect : plein écran, barre d'outils en haut, tableau et désassembleur côte à côte. Le reste vient de style.css. */
+body.ed { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+.ed-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 10px 16px; background: var(--surface);
+  border-bottom: 1px solid var(--hairline); }
+.ed-logo { font-size: 15px; letter-spacing: -0.02em; }
+.ed-status { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-2); }
+.ed-status .live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--critical); }
+.ed-status.on .live-dot { background: var(--good); }
+#q { min-width: 240px; flex: 1; max-width: 420px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.ed-bar input[type=search] { border: 1px solid var(--hairline); background: var(--surface-2); color: var(--ink); border-radius: 8px; padding: 6px 10px; }
+#save { text-decoration: none; margin-left: auto; }
+.ed-split { --left: 55%; flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(320px, var(--left)) 10px minmax(360px, 1fr);
+  gap: 6px; padding: 12px 16px 16px; }
+.ed-pane { min-width: 0; min-height: 0; background: var(--surface); border-radius: 14px; box-shadow: var(--shadow); padding: 12px; display: flex; flex-direction: column; }
+.ed-table { flex: 1; min-height: 0; overflow: auto; max-height: none; }
+.ed-table td { padding: 6px 10px; font-size: 12.5px; }
+.ed-table th { position: sticky; top: 0; background: var(--surface); z-index: 1; }
+.ed-table td.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.ed-right.dissector { margin: 0; border: 0; padding: 12px; }
+.ed-right .dis-body { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1.4fr) minmax(0, 1fr); flex: 1; min-height: 0; }
+.ed-right .dis-tree, .ed-right .dis-hex { max-height: none; }
+@media (max-width: 1000px) {
+  body.ed { height: auto; overflow: auto; }
+  .ed-split { display: block; } .split-gutter { display: none; } .ed-pane { margin-bottom: 12px; } .ed-table { max-height: 60vh; }
+}

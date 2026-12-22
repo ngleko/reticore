@@ -2,6 +2,30 @@
 
 All notable changes to Reticore are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [0.5.8] - 2026-12-22
+
+### Added
+- **`reticore dissect [--port DEV] [--name NAME] [-- epidissect options]`**: the frame dissector
+  epidissect, Wireshark-style: every frame the radio hears, decoded layer by layer (LoRa, MeshCore,
+  EpiLink, Reticulum), its bytes linked to the fields. It joins the running coresplitter, or starts
+  it and stops it on exit; on a service node it joins the services' coresplitter. Page in the
+  browser on 127.0.0.1 only (other host names refused), or `--text` / `-V` in the terminal;
+  `--filter`, `--write` (file mode 600), `--clear` (decrypted view, below). Listens only: it never
+  transmits. `install.sh` installs it in `~/.local/share/reticore/epidissect/` with an `epidissect`
+  command.
+- **EpiLink `record_clear` / `record_clear_days`**, off by default: a node keeps, in a SQLite file of
+  mode 600, the clear text of the frames it decrypts itself, for the decrypted view of a supervision
+  console or epidissect. That file reveals the Reticulum headers EpiLink hides on air: turn it on
+  only where needed, with a short retention.
+- `tools/run-tests.sh`: runs the EpiLink, peers, pqtunnel and epidissect test suites.
+
+### Fixed
+- `reticore routes --contacts` and `reticore routes --service` (an option without a sub-command)
+  were read as a sub-command and refused.
+
+### Upgrade
+- No format change: 0.5.8 works with 0.5.3 to 0.5.7 nodes.
+
 ## [0.5.7] - 2026-12-22
 
 ### Added

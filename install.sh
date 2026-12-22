@@ -25,7 +25,7 @@
 #   -h, --help               show this help
 set -euo pipefail
 
-RETICORE_VERSION="0.5.7"
+RETICORE_VERSION="0.5.8"
 
 # ------------------------------------------------------------------ pinned versions
 MO_VERSION="99.0.3"
@@ -128,7 +128,7 @@ if [ "${#MISSING[@]}" -gt 0 ]; then
   fi
 fi
 ok "base tools present"
-for f in config/reticulum.conf requirements.txt reticore patches/lxmf_identify_delay.py epilink/EpiLinkInterface.py epilink/epilink_peers.py pqtunnel/pqtunnel.py; do
+for f in config/reticulum.conf requirements.txt reticore patches/lxmf_identify_delay.py epilink/EpiLinkInterface.py epilink/epilink_peers.py pqtunnel/pqtunnel.py epidissect/epidissect.py epidissect/dissect.py epidissect/live.py; do
   [ -f "$SRC/$f" ] || die "Incomplete Reticore folder: $f is missing next to install.sh."
 done
 
@@ -214,6 +214,17 @@ EOF
     "$VENV/bin/python" -I "$RNS_DIR/interfaces/pqtunnel.py" keygen "$RNS_DIR/pqtunnel.key" >/dev/null || die "could not create $RNS_DIR/pqtunnel.key"
     ok "EpiLink key created: $RNS_DIR/pqtunnel.key ($("$VENV/bin/python" -I "$RNS_DIR/interfaces/pqtunnel.py" show "$RNS_DIR/pqtunnel.key" | tail -1))"
   fi
+  # epidissect: the frame dissector (EpiMesh), run by `reticore dissect` or `epidissect`. Listens only:
+  # it reads the radio's receive log through coresplitter and never transmits; its page is served on
+  # 127.0.0.1 only. Same decoder as the supervision console (dissect.py, live.py, web/).
+  install -d -m 755 "$DATA/epidissect" "$DATA/epidissect/web"
+  install -m 644 "$SRC/epidissect/epidissect.py" "$SRC/epidissect/dissect.py" "$SRC/epidissect/live.py" "$DATA/epidissect/"
+  install -m 644 "$SRC"/epidissect/web/* "$DATA/epidissect/web/"
+  printf '#!/bin/sh\nexec "%s" -I "%s/epidissect.py" "$@"\n' "$VENV/bin/python" "$DATA/epidissect" > "$DATA/epidissect/epidissect"
+  chmod 755 "$DATA/epidissect/epidissect"
+  mkdir -p "$BIN_DIR"; ln -sf "$DATA/epidissect/epidissect" "$BIN_DIR/epidissect"
+  rm -f "$DATA/reticore.before-epidissect"   # left by EpiMesh's epidissect/install.sh: 'dissect' is built in now
+  ok "epidissect installed (reticore dissect, or epidissect)"
   # afit21 (Smart MeshCore Interface), used up to 0.4.2: its block is turned off below; the file is
   # left in place (harmless once its block is off) so that going back stays possible.
 

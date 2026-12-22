@@ -22,6 +22,7 @@ import json
 import math
 import os
 import random
+import sqlite3
 import threading
 import time
 
@@ -152,6 +153,11 @@ class EpiLinkInterface(Interface):
         self._hello_iv = self.hello_s   # double à chaque HELLO périodique tant qu'un pair manque
         self._hs_held = {}              # pair → (heure, poignée de main) en attente de son chemin
         self.spacing_s = float(c.get("pq_fragment_spacing", 3))
+        # Désassembleur de la supervision : clair des trames que CE nœud déchiffre, gardé record_clear_days jours.
+        # Désactivé par défaut : ce fichier révèle les en-têtes Reticulum qu'EpiLink cache à l'écoute.
+        self.clear_path = os.path.expanduser(str(c["record_clear"])) if c.get("record_clear") else None
+        self.clear_days = float(c.get("record_clear_days", 7))
+        self._clear_purge = 0.0
 
         self._mc = self._loop = None
         self._lock = asyncio.Lock()        # la bibliothèque associe une réponse à sa commande par son seul type
@@ -955,6 +961,8 @@ class EpiLinkInterface(Interface):
         except Exception:
             return   # pour une autre paire, rejouée ou modifiée
         self._waiting.pop(peer.mc_prefix, None)   # il nous entend et nous l'entendons : le chemin fonctionne
+        if self.clear_path:
+            self._record_clear(frame, inner, peer)
         if inner[:1] == bytes([K_NACK]) and len(inner) == 4:
             self._on_nack(peer, inner[1], int.from_bytes(inner[2:4], "big"))
             return
@@ -984,6 +992,26 @@ class EpiLinkInterface(Interface):
         self.rxb += len(raw)
         self.owner.inbound(raw, self)
 
+
+    def _record_clear(self, frame: bytes, inner: bytes, peer) -> None:
+        """Clé : 16 premiers octets du SHA-256 de la trame (la supervision la recalcule sur la trame entendue)."""
+        try:
+            os.makedirs(os.path.dirname(self.clear_path) or ".", mode=0o700, exist_ok=True)
+            db = sqlite3.connect(self.clear_path, timeout=2)
+            try:
+                os.chmod(self.clear_path, 0o600)
+                db.execute("CREATE TABLE IF NOT EXISTS clear (digest BLOB PRIMARY KEY, ts REAL, peer TEXT, inner BLOB)")
+                now = time.time()
+                db.execute("INSERT OR REPLACE INTO clear VALUES (?, ?, ?, ?)",
+                           (hashlib.sha256(frame).digest()[:16], now, peer.name(), inner))
+                if now - self._clear_purge > 3600:
+                    db.execute("DELETE FROM clear WHERE ts < ?", (now - self.clear_days * 86400,))
+                    self._clear_purge = now
+                db.commit()
+            finally:
+                db.close()
+        except Exception as e:   # le désassembleur ne doit jamais gêner la réception
+            RNS.log(f"{self}: clair non enregistré ({e})", RNS.LOG_WARNING)
 
     # ---- accusés négatifs ----
     def _gap_s(self, peer, total: int) -> float:

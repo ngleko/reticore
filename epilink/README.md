@@ -132,7 +132,15 @@ Retirer (ou désactiver) les blocs `[[Smart MeshCore Interface]]` et `[[PQ Tunne
     # pq_rekey_interval = 86400        # s, renouvellement des sessions (l'allonger réduit le temps d'antenne)
     # pq_handshake_retry = 120         # s, premier délai de relance (doublé jusqu'à 15 min)
     # pq_fragment_spacing = 3          # s, entre deux fragments d'une poignée de main (tirée au hasard entre 0,5 et 1,5 fois)
+    # record_clear = …                 # fichier : clair des trames que CE nœud déchiffre (désassembleur, vue déchiffrée)
+    # record_clear_days = 7            # durée de conservation de ce clair
 ```
+
+`record_clear` est désactivé par défaut. Il garde, pour chaque trame que ce nœud déchiffre, son clair (en-tête EpiLink
+et paquet Reticulum, dont le contenu reste chiffré de bout en bout par Reticulum), indexé par les 16 premiers octets du
+SHA-256 de la trame. Le désassembleur de la supervision retrouve ainsi le clair d'une trame entendue sans qu'aucune clé
+de session ne sorte d'EpiLink. Ce fichier (600) révèle ce qu'EpiLink cache à l'écoute (destinations, annonces) : il
+n'est activé que sur le Pi.
 
 ### Remplir `pq_peers`
 

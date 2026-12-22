@@ -43,7 +43,7 @@ together reliably:
 
 ## Status
 
-Reticore 0.5.7 was tested on Kali Linux (x86-64) with Heltec V3 radios running the MeshCore
+Reticore 0.5.8 was tested on Kali Linux (x86-64) with Heltec V3 radios running the MeshCore
 companion USB firmware 1.18.0, EU/UK Narrow preset (869.618 MHz, SF8, BW 62.5 kHz, CR 4/8).
 
 | Feature | Status |
@@ -79,8 +79,8 @@ cd reticore
 Or take the self-contained archive of the [latest release](https://github.com/ngleko/reticore/releases/latest):
 
 ```bash
-wget https://github.com/ngleko/reticore/releases/latest/download/reticore-0.5.7.zip{,.sha256}
-sha256sum -c reticore-0.5.7.zip.sha256 && unzip reticore-0.5.7.zip && cd reticore-0.5.7 && ./install.sh
+wget https://github.com/ngleko/reticore/releases/latest/download/reticore-0.5.8.zip{,.sha256}
+sha256sum -c reticore-0.5.8.zip.sha256 && unzip reticore-0.5.8.zip && cd reticore-0.5.8 && ./install.sh
 ```
 
 The installer is idempotent: run it again to repair or update; it skips what is already there.
@@ -137,6 +137,7 @@ reticore channel new | join | leave | status [--secret FILE] [--service] # priva
 reticore peers [list] [--contacts] | peers add NAME|KEY… | peers remove NAME|KEY… [--service]
 reticore check [--fix] [--service]                                        # EpiLink health of the radio
 reticore routes [reticulum|meshcore] [--contacts] [--service]             # routing tables, read only
+reticore dissect [--port DEV] [--name NAME] [-- epidissect options]       # frame dissector, listens only
 ```
 
 | Mode | Starts | When to use it |
@@ -149,6 +150,7 @@ reticore routes [reticulum|meshcore] [--contacts] [--service]             # rout
 | `stop` | — | Stop everything Reticore started (every instance, or only `--name NAME`), from any terminal |
 | `peers` | — | EpiLink's authorised radios: our radio and fingerprint, the authorised ones, the candidates seen on air (see [Authorising the other nodes](#authorising-the-other-nodes-epilink)) |
 | `routes` | — | The routing tables of this node, read only (see [Reading the routes](#reading-the-routes-reticore-routes)) |
+| `dissect` | coresplitter, if not running | The frame dissector epidissect on this radio (see [Dissecting frames](#dissecting-frames-reticore-dissect)) |
 
 | Option | Effect |
 | --- | --- |
@@ -250,6 +252,27 @@ The path shown is the one from this radio to the contact; the way back is held b
 `routes` changes nothing and never opens the serial port: the radio is read through coresplitter.
 `check` talks to the radio through coresplitter only (it refuses if coresplitter is not running),
 reads the services' config on a service node (sudo), and exits with code 1 if a problem remains.
+
+### Dissecting frames (`reticore dissect`)
+
+```bash
+reticore dissect                         # browser page on http://127.0.0.1:8770: live table + dissector
+reticore dissect -- --text               # one line per frame in the terminal; -V: the full tree
+reticore dissect -- --filter "advert"    # only frames holding all these words
+reticore dissect -- --write capture.jsonl
+epidissect --read capture.jsonl          # read a capture again
+```
+
+epidissect (from the EpiMesh repository) decodes every frame the radio hears, layer by layer
+(LoRa, MeshCore, EpiLink, Reticulum), with its bytes in hexadecimal linked to the fields, like
+Wireshark. It reads the radio's receive log through coresplitter and **never transmits**. It joins
+the running coresplitter, or starts it (and stops it on exit); on a service node it joins the
+services' coresplitter. Its page listens on 127.0.0.1 only and refuses any other host name.
+
+Without `--clear`, you see what any antenna hears: EpiLink frames stay encrypted. `--clear FILE`
+adds the decrypted view of the frames this node decrypted itself, from EpiLink's `record_clear`
+file (off by default; see `epilink/README.md`). That file reveals the Reticulum headers EpiLink
+hides on air: keep it to the nodes that need it, with a short retention (`record_clear_days`).
 
 ### Packet observer (`--observe`)
 
@@ -398,6 +421,7 @@ Details: [docs/security.md](docs/security.md).
 | `~/.reticulum-NAME/`, `~/.nomadnetwork-NAME/`, `~/.local/share/coresplitter-NAME/` | A named instance's own Reticulum, NomadNet and coresplitter data (private) |
 | `~/.reticulum/` | Reticulum configuration, EpiLink (`interfaces/`), **identity** and EpiLink key `pqtunnel.key` (keep private) |
 | `~/.local/share/reticore/epilink/` | EpiLink files used by `service install` and named instances |
+| `~/.local/share/reticore/epidissect/`, `~/.local/bin/epidissect` | The frame dissector (`reticore dissect`) |
 | `~/.nomadnetwork/` | NomadNet **identity** and messages (keep private) |
 | `~/.local/share/coresplitter/` | coresplitter cache: contacts and message history (private) |
 
@@ -431,7 +455,7 @@ yourself only if you are sure.
 
 ## Roadmap: the complete architecture
 
-Reticore 0.5.7 covers the **user terminal**, the supervision observer and the **core node** (service mode). The goal is a complete, working off-grid network;
+Reticore 0.5.8 covers the **user terminal**, the supervision observer and the **core node** (service mode). The goal is a complete, working off-grid network;
 each part is added to Reticore once it is validated on hardware.
 
 | Component | What it does | Status |
@@ -455,7 +479,8 @@ applied to your local copy only):
 
 - [Reticulum](https://github.com/markqvist/Reticulum), [LXMF](https://github.com/markqvist/LXMF),
   [NomadNet](https://github.com/markqvist/NomadNet) by Mark Qvist (Reticulum License);
-- EpiLink (`epilink/`, `pqtunnel/`), written by the EPITA MESH team (GPL-3.0, like Reticore), after
+- EpiLink (`epilink/`, `pqtunnel/`) and the frame dissector epidissect (`epidissect/`), written by the
+  EPITA MESH team (GPL-3.0, like Reticore); EpiLink follows
   the idea of the [Smart MeshCore Interface](https://github.com/afit21/Reticulum-Smart-MeshCore-Interface)
   by afit21: carrying Reticulum in MeshCore;
 - [coresplitter](https://github.com/ogarcia/coresplitter) by Óscar García Amor (GPL-3.0);
